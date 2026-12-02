@@ -195,7 +195,10 @@ def corpus_report(factor: float) -> dict:
             continue
         val[x] = {"all": e2e_failures(compare(runs[x], gold, ids_all), lim["all"]),
                   "card": e2e_failures(compare(runs[x], gold, ids_card), lim["card"])}
-    causal = load_corpus_run(CAUSAL)
+    # the causal diagnostic covers the card subset only (its `missing` are the 28 longer requests)
+    crun = json.loads((ghref.GOLDEN / "corpus" / "runs" / f"{CAUSAL}.json").read_text())
+    causal = {r["id"]: r for r in crun["results"]}
+    assert set(ids_card) <= set(causal), "gh_causal_card lacks card requests"
     c = compare(causal, gold, ids_card)
     val[CAUSAL] = {"card": e2e_failures(c, lim["card"]), "stats_card": lite(c)}
     for t in (1.25, 0.8):
@@ -213,9 +216,30 @@ def corpus_report(factor: float) -> dict:
                                     "card": e2e_failures(compare(cand, gold, ids_card), lim["card"]),
                                     "stats_all": lite(c)}
     out["validation"] = val
+    # informational: the unquantized model as a candidate under R1's committed [groundhog] e2e gates (vs gh_batched)
+    r1 = r1_block()
+    r1e = {"all": (r1["e2e"], ids_all), "card": (r1["e2e"]["card"], ids_card)}
+    info = {}
+    for k, (tab, ids) in r1e.items():
+        c = compare(gold, runs["gh_batched"], ids)
+        lim = {key: {"limit": tab[key]} for key, _, _ in E2E_KEYS if key in tab}
+        fails = [f"{key} {c[st][q]:.4g} > {lim[key]['limit']}" for key, st, q in E2E_KEYS
+                 if key in lim and not (c[st][q] <= lim[key]["limit"])]
+        bad = [f for f in c["flips"] if f["ref_margin"] > r1["e2e"]["top1_margin"]]
+        if bad:
+            fails.append(f"top1_margin: {len(bad)} flips above {r1['e2e']['top1_margin']}")
+        info[k] = fails
+    out["bf_batched_under_r1_gates"] = info
     for k in ("w4a4_vs_bf16", "w4a4_vs_bf16_card"):
         out[k] = {p: lite(c) for p, c in out[k].items()}
     return out
+
+
+def r1_block() -> dict:
+    """R1's committed [groundhog] tables (read only; for the informational bf16-under-R1 check)."""
+    import tomllib
+
+    return tomllib.loads(TOLERANCES.read_text())["groundhog"]
 
 
 def tap_errors(cand: dict, gold: dict, rows_kind: bool = False) -> dict:
@@ -288,6 +312,12 @@ def hidden_report(factor: float) -> dict:
             ext = {i: {key: (gold[i][key].float() + k * (c[i][key].float() - gold[i][key].float())
                              if not key.startswith("ids/") else c[i][key]) for key in c[i]} for i in tap_ids}
             val[f"{x}_err_x{k}"] = fails(tap_errors(ext, gold))
+    # informational: bf_batched's hidden states under R1's [groundhog.hidden] gates (vs gh_batched)
+    r1 = r1_block()["hidden"]
+    e = tap_errors(gold, load("gh_batched", tap_ids))
+    out["bf_batched_under_r1_gates"] = [f"{t} {key} {e[t][q]:.4g} > {r1[t][key]}" for t in ghref.TAPS
+                                        for key, q in (("rel_mean", "mean"), ("rel_p99", "p99"))
+                                        if not (e[t][q] <= r1[t][key])]
     out["card_tap_subset"] = sub
     out["validation"] = val
     return out
@@ -436,6 +466,8 @@ def main() -> None:
                                         for k, v in c["validation"].items()}, indent=1))
     print("hidden validation", json.dumps(rep["hidden"]["validation"], indent=1))
     print("eval validation", rep["eval"]["validation_pass"])
+    print("bf_batched under R1's [groundhog] gates:", c["bf_batched_under_r1_gates"],
+          rep["hidden"]["bf_batched_under_r1_gates"])
     if args.write_tolerances:
         text = TOLERANCES.read_text()
         if BEGIN in text and not args.force:
