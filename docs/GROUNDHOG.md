@@ -1,6 +1,6 @@
 # groundhog-1 in sysone: design and plan
 
-Status: plan approved 2026-12-02 (text-only v1, NVFP4 reference only). Workstreams R1 and G0 are under way.
+Status: plan approved 2026-12-02 (text-only v1). R1 (NVFP4 reference) and G0 are done; B1 added a bf16 reference.
 
 ## 1. Model
 
@@ -82,6 +82,13 @@ A first-principles estimate for GB10 at 16k-token batches is about 18–20k tok/
   - Then evaluate against R1's committed gates.
   - Done: docs/G0.md "Evaluation against R1's gates" (all gates pass with the reference's SDPA-block attention and
     QDQ GEMM numerics; the FP4-MMA mode fails only the layer-0 hidden-state gate).
+- **B1 — bf16 reference and bf16-anchored gates** (branch `ws/b1-groundhog-bf16`):
+  - Done: docs/B1.md. The unquantized baselabs/groundhog-1 through R1's harness on R1's inputs; W4A4 vs bf16
+    distances (no measurable eval accuracy cost, 12–13% top-1 churn, 4% hidden error at layer 0); the
+    `[groundhog_bf16.*]` gates ("no farther from bf16 than the W4A4 reference").
+  - Policy: the default path keeps every `[groundhog]` gate. A native-FP4 mode must pass `[groundhog_bf16]` plus the
+    `[groundhog]` e2e, top-1, card, batch-invariance and eval gates; for that mode only, `[groundhog_bf16.hidden.*]`
+    replaces `[groundhog.hidden.*]`.
 - **G1 — MoE speed:** routing, gather + per-expert quantize, grouped NVFP4 GEMMs with fixed tiling (batch-invariant),
   and a deterministic combine.
 - **G2 — attention speed:** sliding-window segment attention and the norm/RoPE fusions.
