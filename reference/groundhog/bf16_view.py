@@ -22,6 +22,17 @@ to the NVFP4 checkpoint's; its config.json equals the NVFP4 checkpoint's source_
 bf16; the text decoder's tensor names and shapes are exactly those of the QDQ reference checkpoint (groundhog-1-qdq);
 every tensor the NVFP4 checkpoint leaves unquantized is bit-equal to the QDQ reference's, so the two references differ
 only in the 11,610 quantized projections' weights and the activation QDQ.
+Setup checks (`setup_checks`, also recorded in provenance.json by builds after 2026-12-02 and re-run by --check):
+generation_config.json differs from the NVFP4 checkpoint's only in `transformers_version`; the source's serve.patch
+and constraints.txt are the ones R1's venv was built from (setup_groundhog.sh's sha256); the venv runs transformers
+5.17.0; and the source config.json (`per_layer_config` spelling) and the QDQ reference's config.json (the NVFP4
+runtime's `global_head_dim` / `num_global_key_value_heads` spelling) resolve to the same model in that transformers:
+equal text-config dicts, bit-equal RoPE buffers (sliding and full/proportional), and equal text-model parameter and
+buffer shapes, per-layer attention (head_dim, KV groups, layer type) and module tree.
+
+--check (changes nothing): source hashes vs provenance.json, the symlinks, the view's readout.json (= the source's plus
+"attention": "noncausal" and nothing else), provenance.json's sha256 vs the one every committed bf_* run recorded
+(`qdq_checkpoint_provenance_sha256`), then checks() and setup_checks() again; prints the results as JSON.
 """
 from __future__ import annotations
 
@@ -109,24 +120,99 @@ def checks(src: Path) -> dict:
     return res
 
 
+# setup_groundhog.sh's pins: the serve.patch and constraints.txt R1's venv and OneJev-groundhog were built from
+SERVE_PATCH_SHA256 = ghref.SERVE_PATCH_SHA256
+CONSTRAINTS_SHA256 = "177adaf310722f83f9d04e510871fb190ccec945fea2538c0ece73482651dfcd"
+TRANSFORMERS = "5.17.0"
+
+
+def setup_checks(src: Path, view: Path) -> dict:
+    """The setup facts docs/B1.md states besides checks(): generation config, upstream serving files, and that the
+    view's config.json and the QDQ reference's config.json build the same text model (CPU, meta device)."""
+    nv = ghref.NVFP4_MODEL
+    res = {}
+    ga = json.loads((src / "generation_config.json").read_text())
+    gb = json.loads((nv / "generation_config.json").read_text())
+    differ = sorted(k for k in set(ga) | set(gb) if ga.get(k) != gb.get(k))
+    assert differ in ([], ["transformers_version"]), differ
+    res["generation_config_differs_from_nvfp4_only_in"] = differ
+    for name, want in (("serve.patch", SERVE_PATCH_SHA256), ("constraints.txt", CONSTRAINTS_SHA256)):
+        got = ghref.sha256_file(src / name)
+        assert got == want, f"{name} {got} is not the one R1's venv was built from ({want})"
+        res[f"{name}_sha256_equals_r1"] = got
+    import torch
+    import transformers
+    from transformers import AutoConfig
+    from transformers.models.gemma4 import modeling_gemma4 as m
+
+    assert transformers.__version__ == TRANSFORMERS, transformers.__version__
+    res["transformers"] = transformers.__version__
+
+    def resolve(d: Path) -> dict:
+        c = AutoConfig.from_pretrained(str(d)).get_text_config()
+        rope = {k: v.clone() for k, v in m.Gemma4TextRotaryEmbedding(c).named_buffers()}
+        with torch.device("meta"):
+            mod = m.Gemma4TextModel(c)
+        return {"config": c.to_dict(), "rope": rope,
+                "params": {k: tuple(v.shape) for k, v in mod.named_parameters()},
+                "buffers": {k: tuple(v.shape) for k, v in mod.named_buffers()},
+                "attention": [(l.self_attn.head_dim, l.self_attn.num_key_value_groups, l.self_attn.layer_type)
+                              for l in mod.layers],
+                "modules": repr(mod)}
+
+    a, b = resolve(view), resolve(ghref.QDQ_MODEL)
+    ca, cb = a["config"], b["config"]
+    assert ca == cb, sorted(k for k in set(ca) | set(cb) if ca.get(k) != cb.get(k))
+    res["text_config_dicts_equal_qdq_reference"] = len(ca)
+    assert a["rope"].keys() == b["rope"].keys() and all(torch.equal(a["rope"][k], b["rope"][k]) for k in a["rope"])
+    res["rope_buffers_bit_equal_qdq_reference"] = {k: list(v.shape) for k, v in a["rope"].items()}
+    for k in ("params", "buffers", "attention", "modules"):
+        assert a[k] == b[k], f"text model {k} differ from the QDQ reference's"
+    res["text_model_shapes_equal_qdq_reference"] = {"parameters": len(a["params"]), "buffers": len(a["buffers"])}
+    res["attention_per_layer"] = sorted({f"{t}: head_dim {h}, kv_groups {g}" for h, g, t in a["attention"]})
+    return res
+
+
+def check_view(src: Path, view: Path, shards: list[str]) -> dict:
+    """--check: verify an existing view without changing it."""
+    prov = json.loads((view / "provenance.json").read_text())
+    got = {n: ghref.sha256_file(src / n) for n in prov["source_sha256"]}
+    bad = [n for n, h in got.items() if h != prov["source_sha256"][n]]
+    links = [n for n in (*LINK, *shards) if not (view / n).is_symlink() or os.path.realpath(view / n) != str(src / n)]
+    links = [n for n in links if (src / n).exists()]
+    if bad or links:
+        raise SystemExit(f"view differs: hashes {bad}, links {links}")
+    ro = json.loads((view / "readout.json").read_text())
+    assert not (view / "readout.json").is_symlink()
+    assert ro == {"attention": "noncausal", **json.loads((src / "readout.json").read_text())}, ro
+    assert prov["readout_json_added"] == {"attention": "noncausal"}
+    # every committed bf_* run must have used exactly this view
+    psha = ghref.sha256_file(view / "provenance.json")
+    runs = sorted((ghref.GOLDEN / "corpus" / "runs").glob("bf_*.json")) + \
+        sorted((ghref.GOLDEN / "eval" / "runs").glob("bf_*.json"))
+    other = [r.name for r in runs if json.loads(r.read_text())["provenance"]["qdq_checkpoint_provenance_sha256"] != psha]
+    assert runs and not other, f"bf_* runs recorded another provenance.json: {other}"
+    res = checks(src)
+    rec = prov["checks"]
+    assert all(rec[k] == v for k, v in res.items() if k in rec), {k: (rec.get(k), v) for k, v in res.items()}
+    return {"source_files_match_provenance": len(got), "links_intact": True, "readout_json": ro,
+            "provenance_sha256": psha, "bf_runs_recording_it": len(runs), "checks": res,
+            "setup_checks": setup_checks(src, view)}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, default=ghref.BF16_MODEL)
-    ap.add_argument("--check", action="store_true", help="verify an existing view against its provenance")
+    ap.add_argument("--check", action="store_true", help="verify an existing view (changes nothing)")
     args = ap.parse_args()
     t0 = time.time()
     src = ghref.BF16_SOURCE.resolve()
     shards = sorted(set(json.loads((src / "model.safetensors.index.json").read_text())["weight_map"].values()))
     files = [n for n in (*LINK, "readout.json", *shards) if (src / n).exists()]
     if args.check:
-        prov = json.loads((args.out / "provenance.json").read_text())
-        got = {n: ghref.sha256_file(src / n) for n in prov["source_sha256"]}
-        bad = [n for n, h in got.items() if h != prov["source_sha256"][n]]
-        links = [n for n in (*LINK, *shards) if (args.out / n).exists()
-                 and os.path.realpath(args.out / n) != str(src / n)]
-        if bad or links:
-            raise SystemExit(f"view differs: hashes {bad}, links {links}")
-        print(f"{args.out}: {len(got)} source files match provenance.json, links intact ({time.time() - t0:.0f}s)")
+        res = check_view(src, args.out, shards)
+        print(json.dumps(res, indent=1))
+        print(f"{args.out}: verified ({time.time() - t0:.0f}s)")
         return
     if args.out.exists():
         raise SystemExit(f"{args.out} exists; remove it to rebuild (or --check)")
@@ -140,6 +226,7 @@ def main() -> None:
     ro = json.loads((src / "readout.json").read_text())
     assert "attention" not in ro, ro
     (tmp / "readout.json").write_text(json.dumps({"attention": "noncausal", **ro}, indent=2))
+    setup = setup_checks(src, tmp)
     prov = {
         "source": str(src),
         "repo": "baselabs/groundhog-1",
@@ -149,6 +236,7 @@ def main() -> None:
         "weights": "the source checkpoint's bf16 safetensors, unmodified (symlinked); no dequant, no activation QDQ",
         "readout_json_added": {"attention": "noncausal"},
         "checks": res,
+        "setup_checks": setup,
         "seconds": round(time.time() - t0),
     }
     (tmp / "provenance.json").write_text(json.dumps(prov, indent=1) + "\n")

@@ -442,6 +442,15 @@ def main() -> None:
         for path, data in reports.items():
             same = path.exists() and strip(json.loads(path.read_text())) == strip(json.loads(json.dumps(data)))
             print(f"{path.relative_to(ghref.REPO)}: {'reproduced' if same else 'DIFFERS from the recomputation'}")
+        # the committed block must be exactly what the recomputed reports render to (self-check of reproducibility)
+        text = TOLERANCES.read_text()
+        if BEGIN in text and END in text:
+            committed = text[text.index(BEGIN): text.index(END) + len(END)] + "\n"
+            same = committed == render_block(json.loads(json.dumps(rep)), factor)
+            print(f"{TOLERANCES.relative_to(ghref.REPO)} [groundhog_bf16] block: "
+                  f"{'reproduced' if same else 'DIFFERS from the recomputation'}")
+        else:
+            print(f"{TOLERANCES.relative_to(ghref.REPO)}: no [groundhog_bf16] block")
     c = rep["corpus"]
     for group in ("bf16_noise", "w4a4_vs_bf16"):
         for name, p in c[group].items():
