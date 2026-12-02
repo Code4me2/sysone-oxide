@@ -190,6 +190,16 @@ pub enum LayerWeight {
     /// Fused `[gate; up]`.
     MlpGateUp,
     MlpDown,
+    // Gemma 4 (G0): the extra norms of a decoder layer and the router.
+    PreFfNorm,
+    PostFfNorm,
+    PostFfNorm1,
+    PostFfNorm2,
+    PreFfNorm2,
+    /// Router projection `[experts, hidden]` (bf16).
+    RouterProj,
+    RouterScale,
+    PerExpertScale,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -205,6 +215,10 @@ pub enum WeightRef {
 pub trait WeightStore: Sync {
     fn tensor(&self, w: WeightRef) -> Result<&DevTensor>;
     fn linear(&self, w: WeightRef) -> Result<&Linear>;
+    /// The routed experts of a Gemma 4 layer (G0).
+    fn moe(&self, layer: usize) -> Result<&crate::engine::gemma4::weights::MoeWeights> {
+        bail!("layer {layer} has no routed experts")
+    }
 }
 
 impl WeightStore for ModelWeights {
@@ -354,6 +368,8 @@ pub enum GraphOp {
     Copy { src: TensorRef, out: ValueId },
     /// Reinterpret a contiguous value with another shape (no copy; `out` aliases `input`'s storage).
     View { input: ValueId, out: ValueId },
+    /// A Gemma 4 op (G0; `crate::engine::gemma4::ops`), run by [`Kernels::g4`].
+    G4(crate::engine::gemma4::ops::G4Op),
 }
 
 impl GraphOp {
@@ -375,6 +391,7 @@ impl GraphOp {
             GemmNvfp4Residual { residual_out, .. } => vec![*residual_out],
             QkNormRope { q, k, .. } => vec![*q, *k],
             GdnPrep { .. } | View { .. } => vec![],
+            G4(op) => op.outputs(),
         }
     }
 
@@ -399,6 +416,7 @@ impl GraphOp {
             SegAttn { q, k, kv, qg, .. } | SegAttnAnswers { q, k, kv, qg, .. } => vec![v(q), v(k), v(kv), v(qg)],
             GatherRows { src, .. } | Copy { src, .. } => vec![v(src)],
             View { input, .. } => vec![*input],
+            G4(op) => op.inputs(),
         }
     }
 
@@ -408,6 +426,7 @@ impl GraphOp {
             GraphOp::AddZcRmsNorm { residual, residual_out, .. }
             | GraphOp::AddZcRmsNormNvfp4 { residual, residual_out, .. }
             | GraphOp::GemmNvfp4Residual { residual, residual_out, .. } => Some((*residual, *residual_out)),
+            GraphOp::G4(op) => op.in_place(),
             _ => None,
         }
     }
@@ -440,6 +459,7 @@ impl GraphOp {
             GatherRows { .. } => "gather_rows",
             Copy { .. } => "copy",
             View { .. } => "view",
+            G4(op) => op.name(),
         }
     }
 
@@ -471,6 +491,7 @@ impl GraphOp {
             GatherRows { .. } => "readout.gather".into(),
             Copy { .. } => "debug.copy".into(),
             View { .. } | Uninit { .. } => "view".into(),
+            G4(op) => op.profile_label(),
         }
     }
 }
@@ -890,6 +911,11 @@ pub trait Kernels: Sync {
     fn gather_rows(&self, cx: &Launch, src: &DevTensor, out: &DevTensor) -> Result<()> {
         missing("gather_rows")
     }
+    /// A Gemma 4 op ([`GraphOp::G4`]); `value` resolves the op's operands to arena views.
+    fn g4(&self, cx: &Launch, op: &crate::engine::gemma4::ops::G4Op, value: &dyn Fn(TensorRef) -> Result<DevTensor>)
+        -> Result<()> {
+        missing(op.name())
+    }
     /// Profile class of `op` as these kernels run it (default [`GraphOp::profile_label`]); lets an implementation
     /// name the kernels it really launches (e.g. the SIMT GDN gates in place of `gdn.prep`).
     fn profile_label(&self, op: &GraphOp) -> String {
@@ -1070,6 +1096,7 @@ impl<'a> Executor<'a> {
             GatherRows { src, out } => k.gather_rows(cx, &r(src)?, &v(out)?),
             Copy { src, out } => self.copy(cx, &r(src)?, &v(out)?),
             View { .. } => Ok(()),
+            G4(ref op) => k.g4(cx, op, &|x| self.resolve(x)),
         }
     }
 

@@ -184,7 +184,7 @@ fn hello(e: &dyn DecisionEngine, device: String, arch: String, mem: u64, tput: T
 }
 
 fn build_gpu(spec: &EngineSpec, t0: Instant) -> Result<(Box<dyn DecisionEngine>, Hello)> {
-    use crate::engine::gpu::{EngineOptions, GpuEngine, parse_gdn_backend, parse_weight_format};
+    use crate::engine::gpu::{EngineOptions, load_gpu_engine, parse_gdn_backend, parse_weight_format};
     use crate::engine::platform::{PlatformProfile, require_idle_gpu};
     if spec.require_idle {
         eprintln!("sysone bulk worker: {}", require_idle_gpu(false)?);
@@ -200,7 +200,7 @@ fn build_gpu(spec: &EngineSpec, t0: Instant) -> Result<(Box<dyn DecisionEngine>,
         weights: Some(parse_weight_format(&spec.engine)?),
         ..Default::default()
     };
-    let e = GpuEngine::load(&spec.model, &spec.slot_ids, opts)?;
+    let e = load_gpu_engine(&spec.model, &spec.slot_ids, opts)?;
     let (_, total) = e.memory()?;
     let device = e.device_name()?;
     let tput = match profiles.iter().find(|p| p.device_name == device && !p.forward.is_empty()) {
@@ -212,9 +212,9 @@ fn build_gpu(spec: &EngineSpec, t0: Instant) -> Result<(Box<dyn DecisionEngine>,
             Throughput::gb10_default()
         }
     };
-    let arch = e.arch.clone();
-    let h = hello(&e, device, arch, total as u64, tput, t0);
-    Ok((Box::new(e), h))
+    let arch = e.arch();
+    let h = hello(&*e, device, arch, total as u64, tput, t0);
+    Ok((e as Box<dyn DecisionEngine>, h))
 }
 
 /// The result of one step on a worker.

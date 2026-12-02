@@ -20,8 +20,8 @@ use std::time::Duration;
 
 use sysone::api::server::{self, AppState, ServerInfo, ServerOptions};
 use sysone::contract::{DecisionBatch, DecisionEngine, MassReadout, MockEngine, SlotLogits};
-use sysone::engine::config::{ModelConfig, WeightFormat};
-use sysone::engine::gpu::{EngineOptions, ExecutionMode, GpuEngine, parse_gdn_backend};
+use sysone::engine::config::{WeightFormat, checkpoint_profile};
+use sysone::engine::gpu::{EngineOptions, ExecutionMode, load_gpu_engine, parse_gdn_backend};
 use sysone::frontend::{Frontend, Limits};
 use sysone::sched::{EngineFactory, SchedConfig};
 
@@ -207,8 +207,7 @@ fn main() -> Result<()> {
     }
     let args = Args::parse();
     validate_execution_args(&args)?;
-    let cfg = ModelConfig::load(&args.model)?;
-    let profile = cfg.profile()?;
+    let (model_type, profile) = checkpoint_profile(&args.model)?;
     let limits = Limits {
         max_branch_tokens: args.max_branch_tokens.unwrap_or(profile.max_branch_tokens),
         max_request_tokens: args.max_request_tokens.unwrap_or(profile.max_request_tokens),
@@ -227,7 +226,7 @@ fn main() -> Result<()> {
         );
     }
     let frontend = Arc::new(Frontend::load(&args.model, limits).context("loading the frontend")?);
-    let info = ServerInfo::for_cli(&args.model, &cfg.model_type, args.name.as_deref(), &args.fork_mode, args.debias)?;
+    let info = ServerInfo::for_cli(&args.model, &model_type, args.name.as_deref(), &args.fork_mode, args.debias)?;
     let served = info.served_name.clone();
 
     // The engine must take the largest request the limits admit in one step (requests are never split).
@@ -269,8 +268,8 @@ fn main() -> Result<()> {
             opts.validate_bounded_exact_warmup()?;
             let (model, slot_ids) = (args.model.clone(), frontend.slot_ids.clone());
             Box::new(move || {
-                let e = GpuEngine::load(&model, &slot_ids, opts)?;
-                Ok(Box::new(e) as Box<dyn DecisionEngine>)
+                let e = load_gpu_engine(&model, &slot_ids, opts)?;
+                Ok(e as Box<dyn DecisionEngine>)
             })
         }
     };
@@ -302,9 +301,9 @@ fn main() -> Result<()> {
     let state = AppState::start_with(frontend, info, sched, engine, opts)?;
     let policy = state.sched.policy();
     eprintln!(
-        "sysone: serving {} ({} layers, engine {:?}) on {} — token budget {}, max wait {} us, queue {}, {} CPU workers",
+        "sysone: serving {} ({}, engine {:?}) on {} — token budget {}, max wait {} us, queue {}, {} CPU workers",
         served,
-        cfg.text_config.num_hidden_layers,
+        model_type,
         args.engine,
         args.listen,
         policy.token_budget,

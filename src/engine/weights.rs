@@ -230,17 +230,22 @@ pub struct LoadReport {
 
 const LM: &str = "model.language_model";
 
-/// Queues uploads while building the weight structs; the copies run in one pass at the end.
-struct Builder<'a> {
-    ckpt: &'a Checkpoint,
-    stream: &'a Arc<Stream>,
-    up: Streamer<'a>,
-    nvfp4: usize,
+/// Queues uploads while building the weight structs; the copies run in one pass at the end. Also used by the
+/// Gemma 4 loader (`crate::engine::gemma4::weights`).
+pub(crate) struct Builder<'a> {
+    pub(crate) ckpt: &'a Checkpoint,
+    pub(crate) stream: &'a Arc<Stream>,
+    pub(crate) up: Streamer<'a>,
+    pub(crate) nvfp4: usize,
 }
 
 impl<'a> Builder<'a> {
+    pub(crate) fn new(ckpt: &'a Checkpoint, stream: &'a Arc<Stream>) -> Self {
+        Builder { ckpt, stream, up: Streamer::new(ckpt), nvfp4: 0 }
+    }
+
     /// A whole tensor, with an expected shape and dtype.
-    fn tensor(&mut self, name: &str, dtype: GraphDType, shape: &[usize]) -> Result<DevTensor> {
+    pub(crate) fn tensor(&mut self, name: &str, dtype: GraphDType, shape: &[usize]) -> Result<DevTensor> {
         let t = self.ckpt.get(name)?;
         ensure!(t.dtype == dtype, "{name}: dtype {:?}, expected {dtype:?}", t.dtype);
         ensure!(t.shape == shape, "{name}: shape {:?}, expected {shape:?}", t.shape);
@@ -250,7 +255,7 @@ impl<'a> Builder<'a> {
     }
 
     /// A (possibly fused) projection from checkpoint prefixes, each `[rows_i, k]`.
-    fn linear(&mut self, prefixes: &[String], rows: &[usize], k: usize) -> Result<Linear> {
+    pub(crate) fn linear(&mut self, prefixes: &[String], rows: &[usize], k: usize) -> Result<Linear> {
         let n: usize = rows.iter().sum();
         let nvfp4: Vec<bool> = prefixes.iter().map(|p| self.ckpt.contains(&format!("{p}.weight_packed"))).collect();
         ensure!(nvfp4.iter().all(|&q| q == nvfp4[0]), "fused projections {prefixes:?} mix weight formats");

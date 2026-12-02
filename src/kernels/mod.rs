@@ -7,7 +7,8 @@
 //! | [`attention`] | `qk_norm_rope`, segment attention `seg_attn` (mask from [`attention::AttnPlan`]) |
 //! | [`gdn`] | GatedDeltaNet mixer: tree conv1d, gates, chunked delta-rule scan over segment trees, gated norm |
 //! | [`readout`] | slot-logit GEMM (tested; the engine runs the readout on cuBLAS) |
-//! | [`nvfp4`] | NVFP4 activation quantization and block-scaled FP4 GEMMs (not yet used by the forward) |
+//! | [`nvfp4`] | NVFP4 activation quantization and block-scaled FP4 GEMMs |
+//! | [`gemma4`] | Gemma 4 decoder kernels (G0): norms without `1 + w`, per-head norm + RoPE, masked segment attention, router top-k, MoE gather/quantize/combine, GELU-tanh·mul + NVFP4 quantize, softcap |
 //!
 //! The bf16 projection GEMMs are not here: the engine runs them on cuBLAS (`crate::engine::gemm`). There is no
 //! SIMT (cuda-oxide) module yet. Launchers that take raw device pointers are `unsafe`; each module states its
@@ -21,3 +22,5 @@ pub mod pointwise;
 pub mod readout;
 
 pub mod nvfp4;
+
+pub mod gemma4;

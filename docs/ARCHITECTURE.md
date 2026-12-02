@@ -52,6 +52,7 @@ cuBLAS (through `cudarc`) for the bf16 GEMMs.
 | Prefix cache across requests (DESIGN §8), images, `head` readout | Not implemented. |
 | Bulk tagging (B1) | `sysone bulk` (`src/bulk/`, docs/BULK.md): JSONL jobs in, results keyed by id out, through the server's own `prepare`/`finish`; window packing to full buckets; one worker process per GPU from one queue; resumable. |
 | GDN on cuda-oxide SIMT kernels (G1, E2) | Implemented (`kernels-simt/`, `src/kernels/gdn/simt.rs`, docs/G1.md) and wired into the engine (E2, docs/E2.md): `--gdn-backend auto\|tile\|simt`, `EngineOptions::gdn_backend`. Default on sm_121 (`auto`), where every engine gate and the eval gate pass with it; cuTile on every other architecture until validated there. |
+| Gemma 4 family (G0) | groundhog-1 (`Code4me2/groundhog-1-NVFP4`, Gemma 4 26B-A4B MoE, text-only) on the same server and bulk paths, selected by `config.json` `model_type: gemma4` (`engine::config::checkpoint_profile`, `engine::gpu::load_gpu_engine`): `src/engine/gemma4/` (config, weights, forward, kernels incl. a host-synchronized MoE, engine, CPU reference) and `src/kernels/gemma4/`. Eager steps only (no CUDA graphs). [G0.md](G0.md). |
 
 ## 2. Request lifecycle
 
@@ -144,7 +145,8 @@ The bulk path (`sysone bulk`, docs/BULK.md) reuses steps 2, 3 and 8 (`api::serve
 functions) and replaces the rest: no HTTP, a window of planned requests packed into full steps (`bulk::pack`), and
 one engine per GPU in a worker process (`bulk::worker`) fed from one queue (`bulk::run`).
 
-The process is wired together in `src/main.rs`: it parses the CLI, loads `ModelConfig` and the `Frontend`, builds an
+The process is wired together in `src/main.rs`: it parses the CLI, reads the checkpoint's model type and profile
+(`engine::config::checkpoint_profile`: `ModelConfig` for elephant-1, `Gemma4Config` for groundhog-1) and loads the `Frontend`, builds an
 `EngineFactory` (mock, bf16 or nvfp4; the factory runs on the GPU worker thread so the CUDA context belongs to it), starts
 `AppState::start_with`, and serves with `api::server::serve`.
 
@@ -398,6 +400,7 @@ Gotchas:
 | `goldens.rs` | Readers for the model goldens (corpus, runs, hidden dumps) used by tests and `bench_forward` | `model_corpus`, `golden_run`, `hidden_dump`, `plan_corpus`, `batch_of` |
 | `platform.rs` | Platform profile written by `hwprobe`; the idle-GPU guard for benchmarks | `PlatformProfile`, `require_idle_gpu`, `gpu_contention` |
 | `cpu_ref/` | f32 CPU reference forward over packed trees (tests only; slow) | `CpuRefEngine`, `Layout::{from_batch, flat}`, `check` |
+| `gemma4/` (G0) | The Gemma 4 family: `config` (`Gemma4Config`, refuses what G0 does not implement), `weights` (`Gemma4Weights`; experts in two buffers per layer), `ops` (`G4Op`, the IR's `GraphOp::G4`), `forward` (`build`), `kernels` (`G4Kernels`: attention work lists, NVFP4 GEMM tiles per shape, the MoE), `engine` (`Gemma4Engine`), `cpu_ref` (f32 reference, layer by layer from the safetensors), `testmodel` (tiny random checkpoint) | docs/G0.md |
 
 **How `forward::build` lays out one layer** (see the `forward.rs` module docs for the full listing):
 
@@ -515,6 +518,7 @@ Each module's docs state the reference op it reproduces and its rounding points.
 | `gdn` (`mod.rs`, `tile.rs`) | `tree_conv1d_silu`, `gdn_prep`, `gdn_chunk_scan(_with)`, `gated_rmsnorm(_with)` (`GatedNormTiles`, S2), `gdn_mixer`, `GdnPlan`, `GdnScratch`, `GdnPrecision`, `GdnOptions` | Chunked gated delta rule (chunk 64, WY/UT form) in fp32 via split TF32 by default. `tile.rs` documents the chunk and segment tables. |
 | `readout` | `slot_logits` | bf16 × bf16 → f32 slot GEMM. Tested and benchmarked, but the engine computes the readout with cuBLAS instead (`GraphOp::Gemm` on `WeightRef::SlotHead`). |
 | `nvfp4` | `quantize_nvfp4`, `zc_rmsnorm_nvfp4`, `add_zc_rmsnorm_nvfp4(_with)`, `silu_mul_nvfp4(_with)`, `gemm_nvfp4(_raw)`, `gemm_raw_op(_with)`, `RawAlpha`; F1: `gemm_nvfp4_swiglu_il` / `gemm_swiglu_il_op` (gate/up GEMM + SiLU·mul + quantize), `interleave_gate_up`, `SiluTiles`; S2: `gemm_nvfp4_raw_residual` / `gemm_raw_residual_op_with` (down GEMM + residual add) | compressed-tensors' NVFP4 numerics (module docs list every rounding step); the fused variants equal the bf16 op followed by `quantize_nvfp4` bit for bit, and the fused gate/up GEMM equals the raw GEMM followed by `silu_mul_nvfp4` (`tests/kernels_nvfp4_f1.rs`). |
+| `gemma4` (G0) | `g4_rms_norm`, `g4_add_norm`, `g4_ffn_out`, `g4_router_norm`, `g4_router_topk`, `g4_rms_norm_nvfp4`, `g4_gelu_mul_nvfp4`, `g4_gather_quant`, `g4_moe_combine`, `g4_gather_rows`, `g4_scale_rows`, `g4_softcap`, `g4_head_norm_rope`, `g4_attn` (`G4AttnPlan`, `G4Mask`, `G4AttnTiles`) | Gemma 4 rounding points (module docs); rows wider than a power of two are padded tiles with zero loads and clipped stores; `tests/gemma4_kernels.rs` vs `engine::gemma4::cpu_ref`. |
 
 All kernel launchers that take raw device pointers are `unsafe fn`: the caller keeps every buffer alive and
 unaliased until the returned operation completes.

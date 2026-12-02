@@ -12,7 +12,7 @@ use super::run::{Input, RunOptions, Worker, WorkerStart};
 use super::worker::{DEFAULT_MAX_STEP, EngineSpec};
 use crate::api::server::ServerInfo;
 use crate::contract::StepLimits;
-use crate::engine::config::ModelConfig;
+use crate::engine::config::checkpoint_profile;
 use crate::frontend::{Frontend, Limits};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -217,8 +217,7 @@ fn gpu_name(prefix: &str, gpus: &[String], k: usize) -> String {
 pub fn run_main(argv: &[String]) -> Result<i32> {
     let a = RunArgs::try_parse_from(std::iter::once("sysone bulk".to_string()).chain(argv.iter().cloned()))
         .unwrap_or_else(|e| e.exit());
-    let cfg = ModelConfig::load(&a.model)?;
-    let profile = cfg.profile()?;
+    let (model_type, profile) = checkpoint_profile(&a.model)?;
     let limits = Limits {
         max_branch_tokens: a.max_branch_tokens.unwrap_or(profile.max_branch_tokens),
         max_request_tokens: a.max_request_tokens.unwrap_or(profile.max_request_tokens),
@@ -228,7 +227,7 @@ pub fn run_main(argv: &[String]) -> Result<i32> {
         profile.weights.name(), limits.max_branch_tokens, limits.max_request_tokens
     );
     let frontend = Arc::new(Frontend::load(&a.model, limits).context("loading the frontend")?);
-    let info = ServerInfo::for_cli(&a.model, &cfg.model_type, a.name.as_deref(), &a.fork_mode, a.debias)?;
+    let info = ServerInfo::for_cli(&a.model, &model_type, a.name.as_deref(), &a.fork_mode, a.debias)?;
     // The question set is validated here, before any worker (GPU) starts.
     let input = match (&a.input, &a.questions, &a.docs) {
         (Some(p), None, None) => Input::Jobs(p.clone()),
@@ -491,13 +490,12 @@ pub fn simulate_main(argv: &[String]) -> Result<i32> {
     use rayon::prelude::*;
     let a = SimArgs::try_parse_from(std::iter::once("sysone bulk simulate".to_string()).chain(argv.iter().cloned()))
         .unwrap_or_else(|e| e.exit());
-    let cfg = ModelConfig::load(&a.model)?;
-    let profile = cfg.profile()?;
+    let (model_type, profile) = checkpoint_profile(&a.model)?;
     let frontend = Frontend::load(&a.model, Limits {
         max_branch_tokens: profile.max_branch_tokens,
         max_request_tokens: profile.max_request_tokens,
     })?;
-    let info = ServerInfo::for_cli(&a.model, &cfg.model_type, None, "batched", None)?;
+    let info = ServerInfo::for_cli(&a.model, &model_type, None, "batched", None)?;
     let text = std::fs::read(&a.input).with_context(|| format!("reading {}", a.input.display()))?;
     let lines: Vec<&[u8]> = text.split(|&b| b == b'\n').collect();
     let sizes: Vec<Option<Size>> = lines

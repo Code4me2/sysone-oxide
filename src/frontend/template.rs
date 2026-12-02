@@ -9,6 +9,9 @@ use std::path::Path;
 
 pub struct ChatTemplate {
     env: Environment<'static>,
+    /// `tokenizer_config.json`'s `bos_token`, which transformers passes to the template (Gemma 4's template starts
+    /// with `{{ bos_token }}`). `None` (elephant-1's tokenizer has no BOS token) leaves the context unchanged.
+    bos_token: Option<String>,
 }
 
 const NAME: &str = "chat_template.jinja";
@@ -17,7 +20,9 @@ impl ChatTemplate {
     pub fn load(model_dir: &Path) -> Result<Self> {
         let path = model_dir.join(NAME);
         let source = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-        Self::from_source(source)
+        let mut t = Self::from_source(source)?;
+        t.bos_token = read_bos_token(model_dir)?;
+        Ok(t)
     }
 
     pub fn from_source(source: String) -> Result<Self> {
@@ -31,7 +36,7 @@ impl ChatTemplate {
             Err(Error::new(ErrorKind::InvalidOperation, msg))
         });
         env.add_template_owned(NAME, source).context("compiling the chat template")?;
-        Ok(ChatTemplate { env })
+        Ok(ChatTemplate { env, bos_token: None })
     }
 
     /// The prompt for `[{"role": "system", "content": system}, {"role": "user", "content": user}]` with the
@@ -42,8 +47,12 @@ impl ChatTemplate {
             context! { role => "user", content => user },
         ];
         let tmpl = self.env.get_template(NAME)?;
-        tmpl.render(context! { messages => messages, add_generation_prompt => true, enable_thinking => false })
-            .map_err(|e| anyhow!("rendering the chat template: {e:#}"))
+        let r = match &self.bos_token {
+            None => tmpl.render(context! { messages => messages, add_generation_prompt => true, enable_thinking => false }),
+            Some(bos) => tmpl.render(context! { messages => messages, add_generation_prompt => true,
+                                                enable_thinking => false, bos_token => bos }),
+        };
+        r.map_err(|e| anyhow!("rendering the chat template: {e:#}"))
     }
 
     /// Render one branch prompt and cut it around `suffix` (located with `rfind`, as serve.patch's `_split` does
@@ -62,6 +71,21 @@ impl ChatTemplate {
         prompt.truncate(at);
         Ok((prompt, tail))
     }
+}
+
+/// `bos_token` of `tokenizer_config.json` (a string, or an `AddedToken`-style object with `content`), if any.
+fn read_bos_token(model_dir: &Path) -> Result<Option<String>> {
+    let p = model_dir.join("tokenizer_config.json");
+    if !p.exists() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
+    let v: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("parsing {}", p.display()))?;
+    Ok(match v.get("bos_token") {
+        Some(serde_json::Value::String(s)) => Some(s.clone()),
+        Some(serde_json::Value::Object(o)) => o.get("content").and_then(|c| c.as_str()).map(str::to_string),
+        _ => None,
+    })
 }
 
 #[cfg(test)]
@@ -85,5 +109,25 @@ mod tests {
         let (h, tail) = t.frame("Sys.", "<state>\nQ.\n</state>\n\n", "Q.").unwrap();
         assert!(h.ends_with("<state>\nQ.\n</state>\n\n"));
         assert_eq!(tail, "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n");
+    }
+
+    /// groundhog-1 (Gemma 4): the expected string is transformers 5.19's `apply_chat_template(..., tokenize=False,
+    /// add_generation_prompt=True, enable_thinking=False)` on the same messages.
+    #[test]
+    fn renders_gemma4_like_transformers() {
+        const G4: &str = "/home/velvet/Desktop/hf_models/groundhog-1-nvfp4";
+        let Ok(t) = ChatTemplate::load(Path::new(G4)) else {
+            eprintln!("skipped: no checkpoint at {G4}");
+            return;
+        };
+        let p = t.render("Sys.", "<state>\nx\n</state>\n\nQ.").unwrap();
+        assert_eq!(
+            p,
+            "<bos><|turn>system\nSys.<turn|>\n<|turn>user\n<state>\nx\n</state>\n\nQ.<turn|>\n<|turn>model\n\
+             <|channel>thought\n<channel|>"
+        );
+        let (h, tail) = t.frame("Sys.", "<state>\nQ.\n</state>\n\n", "Q.").unwrap();
+        assert!(h.ends_with("<state>\nQ.\n</state>\n\n"));
+        assert_eq!(tail, "<turn|>\n<|turn>model\n<|channel>thought\n<channel|>");
     }
 }

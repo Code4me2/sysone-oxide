@@ -27,3 +27,4 @@ pub mod platform;
 pub mod weights;
 pub mod warmup;
 pub mod cpu_ref;
+pub mod gemma4;

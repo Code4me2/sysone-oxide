@@ -121,6 +121,28 @@ pub const QEV_MAX_REQUEST_TOKENS: usize = 65536;
 /// README.md, "Eligibility"): it bounds `max_branch_tokens`; the request total keeps qev's limit.
 pub const NVFP4_MAX_BRANCH_TOKENS: usize = 16384;
 
+/// `config.json`'s `model_type`, which selects the model family (`qwen3_5`: [`ModelConfig`], elephant-1;
+/// `gemma4`: [`crate::engine::gemma4::config::Gemma4Config`], groundhog-1).
+pub fn model_type(model_dir: &Path) -> Result<String> {
+    let path = model_dir.join("config.json");
+    let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let v: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    v.get("model_type").and_then(|m| m.as_str()).map(str::to_string)
+        .with_context(|| format!("{} has no model_type", path.display()))
+}
+
+/// The model type and checkpoint profile of a checkpoint directory, for either model family (each family's config
+/// is loaded and checked: anything it cannot serve is refused here).
+pub fn checkpoint_profile(model_dir: &Path) -> Result<(String, CheckpointProfile)> {
+    let mt = model_type(model_dir)?;
+    let profile = if mt == "gemma4" {
+        crate::engine::gemma4::config::Gemma4Config::load(model_dir)?.profile()?
+    } else {
+        ModelConfig::load(model_dir)?.profile()?
+    };
+    Ok((mt, profile))
+}
+
 impl ModelConfig {
     pub fn load(model_dir: &Path) -> Result<Self> {
         let path = model_dir.join("config.json");

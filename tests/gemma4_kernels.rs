@@ -1,0 +1,535 @@
+//! GPU tests of the Gemma 4 kernels (G0, `sysone::kernels::gemma4`) against the CPU reference ops of
+//! `sysone::engine::gemma4::cpu_ref` (written from transformers 5.17 `modeling_gemma4.py` and compressed-tensors, not
+//! from the kernels).
+//!
+//! Elementwise kernels must agree within one bf16 ulp on every output (the only expected differences are the order
+//! of the fp32 sum of squares and `rsqrt` vs the reference's `pow(·, -0.5)`, which move a few roundings by one ulp);
+//! the fraction of outputs off by one ulp is printed and bounded. NVFP4 outputs are compared byte for byte where the
+//! bf16 input row of the quantizer agrees. Attention is compared against an f64 reference with the masks built from
+//! the packed tree directly (not from the work list).
+//!
+//! Run: `scripts/gpu.sh cargo test --release --test gemma4_kernels -- --nocapture --test-threads 1`
+
+use cutile::cuda_core::{f4e2m1fnx2, f8e4m3fn};
+use cutile::half::bf16;
+use cutile::prelude::*;
+use sysone::contract::DecisionBatch;
+use sysone::engine::gemma4::config::rope_inv_freq;
+use sysone::engine::gemma4::cpu_ref::{self as cr, HostLinear, Layout, Mask, bf};
+use sysone::kernels::gemma4::{self as gk, G4AttnArgs, G4AttnPlan, G4AttnTiles, G4Mask};
+use sysone::kernels::nvfp4::{self, RawAlpha};
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn normal(&mut self) -> f32 {
+        let (u, v) = (self.unit().max(1e-300), self.unit());
+        ((-2.0 * u.ln()).sqrt() * (2.0 * std::f64::consts::PI * v).cos()) as f32
+    }
+    /// bf16 values, rows with scales 2^-4 .. 2^4.
+    fn rows(&mut self, t: usize, n: usize, std: f32) -> Vec<f32> {
+        (0..t * n).map(|i| bf(self.normal() * std * 2f32.powi(((i / n) % 9) as i32 - 4))).collect()
+    }
+    fn vals(&mut self, n: usize, lo: f32, hi: f32) -> Vec<f32> {
+        (0..n).map(|_| bf(lo + (hi - lo) * self.unit() as f32)).collect()
+    }
+}
+
+fn stream() -> Arc<cuda_core::Stream> {
+    static STREAM: std::sync::OnceLock<Arc<cuda_core::Stream>> = std::sync::OnceLock::new();
+    STREAM.get_or_init(|| Context::new(0).unwrap().new_stream().unwrap()).clone()
+}
+
+type T<E> = Arc<Tensor<E>>;
+
+fn up_bf(v: &[f32], shape: &[usize]) -> T<bf16> {
+    let b: Vec<bf16> = v.iter().map(|&x| bf16::from_f32(x)).collect();
+    Arc::new(api::copy_host_vec_to_device(&Arc::new(b)).reshape(shape).sync_on(&stream()).unwrap())
+}
+fn up<E: DType>(v: Vec<E>, shape: &[usize]) -> T<E> {
+    Arc::new(api::copy_host_vec_to_device(&Arc::new(v)).reshape(shape).sync_on(&stream()).unwrap())
+}
+fn zeros<E: DType + cuda_core::DeviceCopy>(shape: &[usize]) -> T<E> {
+    Arc::new(api::zeros::<E>(shape).sync_on(&stream()).unwrap())
+}
+fn host_bf(t: &T<bf16>) -> Vec<f32> {
+    t.to_host_vec().sync_on(&stream()).unwrap().iter().map(|x| x.to_f32()).collect()
+}
+fn host<E: DType + Copy>(t: &T<E>) -> Vec<E> {
+    t.to_host_vec().sync_on(&stream()).unwrap().to_vec()
+}
+
+/// Distance in bf16 ulps (as ordered integers).
+fn ulps(a: f32, b: f32) -> u32 {
+    let o = |x: f32| {
+        let u = bf16::from_f32(x).to_bits() as i32;
+        if u & 0x8000 != 0 { -(u & 0x7fff) } else { u }
+    };
+    (o(a) - o(b)).unsigned_abs()
+}
+
+/// `(max ulps, fraction of outputs off by >= 1 ulp)`.
+fn compare(name: &str, got: &[f32], want: &[f32]) -> (u32, f64) {
+    assert_eq!(got.len(), want.len(), "{name}");
+    let mut mx = 0;
+    let mut off = 0usize;
+    for (a, b) in got.iter().zip(want) {
+        assert!(a.is_finite(), "{name}: non-finite output");
+        let u = ulps(*a, *b);
+        mx = mx.max(u);
+        off += (u > 0) as usize;
+    }
+    let frac = off as f64 / got.len() as f64;
+    println!("{name}: {} outputs, max {mx} bf16 ulp, {:.4}% differ", got.len(), 100.0 * frac);
+    (mx, frac)
+}
+
+const EPS: f32 = 1e-6;
+
+/// Outputs off by more than one bf16 ulp plus `floor` times the largest |reference| of their row (`row` outputs per
+/// row): an absolute floor for outputs that are small by cancellation (attention, GEMMs).
+fn violations(name: &str, got: &[f32], want: &[f32], row: usize, floor: f32) -> usize {
+    let mut bad = 0;
+    let mut worst = (0f32, 0f32, 0f32);
+    for (g, w) in got.chunks(row).zip(want.chunks(row)) {
+        let m = w.iter().fold(0f32, |a, b| a.max(b.abs()));
+        for (a, b) in g.iter().zip(w) {
+            let ulp = (bf16::from_f32(b.abs()).to_f32() * 2f32.powi(-7)).max(f32::MIN_POSITIVE);
+            let err = (a - b).abs();
+            if !(err <= ulp + floor * m) {
+                bad += 1;
+            }
+            if err / m.max(1e-30) > worst.0 {
+                worst = (err / m.max(1e-30), *a, *b);
+            }
+        }
+    }
+    println!("{name}: {bad} outputs over 1 ulp + {floor:e}·rowmax; worst error / rowmax {:.2e} (got {}, want {})",
+             worst.0, worst.1, worst.2);
+    bad
+}
+
+#[test]
+fn norms_scale_gather_softcap_match_cpu() {
+    let s = stream();
+    let mut rng = Rng(7);
+    for &(t, n) in &[(37usize, 2816usize), (5, 256)] {
+        let x = rng.rows(t, n, 1.0);
+        let r0 = rng.rows(t, n, 4.0);
+        let w = rng.vals(n, 0.2, 3.0);
+        let (xd, wd) = (up_bf(&x, &[t, n]), up_bf(&w, &[n]));
+        // rms_norm weighted / unweighted.
+        for weighted in [true, false] {
+            let o = zeros::<bf16>(&[t, n]);
+            gk::rms_norm(&o, &xd, &wd, weighted, t, EPS).unwrap().sync_on(&s).unwrap();
+            let want = cr::rms_norm(&x, n, weighted.then_some(&w[..]), EPS);
+            let (mx, f) = compare(&format!("rms_norm[{n}] w={weighted}"), &host_bf(&o), &want);
+            assert!(mx <= 1 && f < 0.01);
+        }
+        // add_norm.
+        let r = up_bf(&r0, &[t, n]);
+        gk::add_norm(&r, &xd, &wd, t, EPS).unwrap().sync_on(&s).unwrap();
+        let nx = cr::rms_norm(&x, n, Some(&w), EPS);
+        let want: Vec<f32> = r0.iter().zip(&nx).map(|(a, b)| bf(a + b)).collect();
+        let (mx, f) = compare(&format!("add_norm[{n}]"), &host_bf(&r), &want);
+        assert!(mx <= 1 && f < 0.01);
+        // ffn_out.
+        let (a, b) = (rng.rows(t, n, 2.0), rng.rows(t, n, 0.5));
+        let (w1, w2) = (rng.vals(n, 0.2, 2.0), rng.vals(n, 0.2, 2.0));
+        let ls = bf(0.6953125);
+        let r = up_bf(&r0, &[t, n]);
+        gk::ffn_out(&r, &up_bf(&a, &[t, n]), &up_bf(&b, &[t, n]), &up_bf(&w1, &[n]), &up_bf(&w2, &[n]), &wd, ls, t, EPS)
+            .unwrap()
+            .sync_on(&s)
+            .unwrap();
+        let mut want = vec![0f32; t * n];
+        for row in 0..t {
+            let h1 = cr::rms_norm_row(&a[row * n..(row + 1) * n], Some(&w1), EPS);
+            let h2 = cr::rms_norm_row(&b[row * n..(row + 1) * n], Some(&w2), EPS);
+            let m: Vec<f32> = h1.iter().zip(&h2).map(|(p, q)| bf(p + q)).collect();
+            let y = cr::rms_norm_row(&m, Some(&w), EPS);
+            for c in 0..n {
+                want[row * n + c] = bf(bf(r0[row * n + c] + y[c]) * ls);
+            }
+        }
+        let (mx, f) = compare(&format!("ffn_out[{n}]"), &host_bf(&r), &want);
+        assert!(mx <= 2 && f < 0.02);
+        // router_norm.
+        let sc = rng.vals(n, 20.0, 40.0);
+        let root = (n as f64).powf(-0.5) as f32;
+        let o = zeros::<bf16>(&[t, n]);
+        gk::router_norm(&o, &xd, &up_bf(&sc, &[n]), root, t, EPS).unwrap().sync_on(&s).unwrap();
+        let mut want = Vec::new();
+        for row in 0..t {
+            let nr = cr::rms_norm_row(&x[row * n..(row + 1) * n], None, EPS);
+            want.extend(nr.iter().zip(&sc).map(|(a, b)| bf(bf(a * b) * root)));
+        }
+        let (mx, f) = compare(&format!("router_norm[{n}]"), &host_bf(&o), &want);
+        assert!(mx <= 1 && f < 0.01);
+        // scale_rows (exact).
+        let o = zeros::<bf16>(&[t, n]);
+        gk::scale_rows(&o, &xd, 53.0, t).unwrap().sync_on(&s).unwrap();
+        let want: Vec<f32> = x.iter().map(|v| bf(v * 53.0)).collect();
+        assert_eq!(compare(&format!("scale_rows[{n}]"), &host_bf(&o), &want).0, 0);
+        // gather_rows (exact).
+        let idx: Vec<i32> = vec![3, 0, (t - 1) as i32, 1];
+        let o = zeros::<bf16>(&[idx.len(), n]);
+        gk::gather_rows(&o, &xd, &up(idx.clone(), &[idx.len()]), idx.len()).unwrap().sync_on(&s).unwrap();
+        let want: Vec<f32> = idx.iter().flat_map(|&i| x[i as usize * n..(i as usize + 1) * n].to_vec()).collect();
+        assert_eq!(host_bf(&o), want);
+    }
+    // softcap (f32).
+    let (q, n) = (9usize, 200usize);
+    let x: Vec<f32> = (0..q * n).map(|_| rng.normal() * 40.0).collect();
+    let o = zeros::<f32>(&[q, n]);
+    gk::softcap(&o, &up(x.clone(), &[q, n]), 30.0, q).unwrap().sync_on(&s).unwrap();
+    let got = host(&o);
+    let mx = got.iter().zip(&x).map(|(g, v)| ((g - (v / 30.0).tanh() * 30.0) / 30.0).abs()).fold(0f32, f32::max);
+    println!("softcap: max |err| / 30 = {mx:e}");
+    assert!(mx < 4e-7);
+}
+
+/// Unpack NVFP4 bytes into nibbles.
+fn nibbles(p: &[u8]) -> Vec<u8> {
+    p.iter().flat_map(|b| [b & 0xf, b >> 4]).collect()
+}
+
+#[test]
+fn quantizing_kernels_match_cpu() {
+    let s = stream();
+    let mut rng = Rng(11);
+    // rms_norm_nvfp4 (N = 2816: the padded tile quantizes zero groups that are never stored).
+    for &(t, n) in &[(23usize, 2816usize), (4, 256)] {
+        let x = rng.rows(t, n, 1.0);
+        let w = rng.vals(n, 0.5, 4.0);
+        let igs = 376.0f32;
+        let (q, sc) = (zeros::<f4e2m1fnx2>(&[t, n / 2]), zeros::<f8e4m3fn>(&[t, n / 16]));
+        gk::rms_norm_nvfp4(&q, &sc, &up_bf(&x, &[t, n]), &up_bf(&w, &[n]), igs, t, EPS).unwrap().sync_on(&s).unwrap();
+        let (gq, gs): (Vec<u8>, Vec<u8>) = (host(&q).iter().map(|b| b.to_bits()).collect(), host(&sc).iter().map(|b| b.0).collect());
+        let (mut rows_eq, mut bad) = (0, 0);
+        for r in 0..t {
+            let y = cr::rms_norm_row(&x[r * n..(r + 1) * n], Some(&w), EPS);
+            let (p, sb, _) = cr::quantize_row(&y, igs);
+            if gq[r * n / 2..(r + 1) * n / 2] == p[..] && gs[r * n / 16..(r + 1) * n / 16] == sb[..] {
+                rows_eq += 1;
+            } else {
+                // Allowed only where the normed bf16 row itself differs (1-ulp norm differences).
+                let gn = nibbles(&gq[r * n / 2..(r + 1) * n / 2]);
+                bad += gn.iter().zip(nibbles(&p)).filter(|(a, b)| **a != *b).count();
+            }
+        }
+        println!("rms_norm_nvfp4[{n}]: {rows_eq}/{t} rows byte-identical, {bad} differing values elsewhere");
+        assert!(rows_eq * 10 >= t * 8 && bad <= t * n / 500);
+    }
+    // gelu_mul_nvfp4 with one scale and with a scale per row.
+    for &(t, i) in &[(19usize, 2112usize), (33, 704)] {
+        let gu = rng.rows(t, 2 * i, 1.5);
+        let igs_row: Vec<f32> = (0..t).map(|r| 100.0 + 37.0 * r as f32).collect();
+        for per_row in [false, true] {
+            let (q, sc) = (zeros::<f4e2m1fnx2>(&[t, i / 2]), zeros::<f8e4m3fn>(&[t, i / 16]));
+            gk::gelu_mul_nvfp4(&q, &sc, &up_bf(&gu, &[t, 2 * i]), &up(igs_row.clone(), &[t]), per_row, 812.0, t)
+                .unwrap()
+                .sync_on(&s)
+                .unwrap();
+            let act = cr::gelu_mul(&gu, i);
+            let (gq, gs): (Vec<u8>, Vec<u8>) =
+                (host(&q).iter().map(|b| b.to_bits()).collect(), host(&sc).iter().map(|b| b.0).collect());
+            let mut diff = 0;
+            for r in 0..t {
+                let igs = if per_row { igs_row[r] } else { 812.0 };
+                let (p, sb, _) = cr::quantize_row(&act[r * i..(r + 1) * i], igs);
+                diff += nibbles(&gq[r * i / 2..(r + 1) * i / 2]).iter().zip(nibbles(&p)).filter(|(a, b)| **a != *b).count();
+                diff += gs[r * i / 16..(r + 1) * i / 16].iter().zip(&sb).filter(|(a, b)| a != b).count();
+            }
+            println!("gelu_mul_nvfp4[{i}] per_row={per_row}: {diff} of {} values/scales differ", t * i + t * i / 16);
+            // tanh in the kernel vs Rust's libm tanh: rare 1-ulp differences of the bf16 gelu.
+            assert!(diff * 2000 <= t * i, "{diff}");
+        }
+    }
+    // gather_quant: rows gathered by a permutation, each with its own scale.
+    let (t, n, rows) = (11usize, 2816usize, 29usize);
+    let x = rng.rows(t, n, 1.0);
+    let perm: Vec<i32> = (0..rows).map(|r| ((r * 7) % t) as i32).collect();
+    let igs: Vec<f32> = (0..rows).map(|r| 50.0 + 13.0 * r as f32).collect();
+    let (q, sc) = (zeros::<f4e2m1fnx2>(&[rows, n / 2]), zeros::<f8e4m3fn>(&[rows, n / 16]));
+    gk::gather_quant(&q, &sc, &up_bf(&x, &[t, n]), &up(perm.clone(), &[rows]), &up(igs.clone(), &[rows]), rows)
+        .unwrap()
+        .sync_on(&s)
+        .unwrap();
+    let (gq, gs): (Vec<u8>, Vec<u8>) = (host(&q).iter().map(|b| b.to_bits()).collect(), host(&sc).iter().map(|b| b.0).collect());
+    for r in 0..rows {
+        let src = perm[r] as usize;
+        let (p, sb, _) = cr::quantize_row(&x[src * n..(src + 1) * n], igs[r]);
+        assert_eq!(gq[r * n / 2..(r + 1) * n / 2], p[..], "gather_quant row {r}");
+        assert_eq!(gs[r * n / 16..(r + 1) * n / 16], sb[..], "gather_quant scales row {r}");
+    }
+    println!("gather_quant: {rows} rows byte-identical to the CPU port");
+}
+
+#[test]
+fn router_topk_and_moe_combine_match_cpu() {
+    let s = stream();
+    let mut rng = Rng(5);
+    let (t, e, k) = (300usize, 128usize, 8usize);
+    // bf16 logits with many exact ties (coarse values) to exercise the tie rule.
+    let logits: Vec<f32> = (0..t * e).map(|i| if i % 3 == 0 { bf((rng.normal() * 2.0 * 4.0).round() / 4.0) } else { bf(rng.normal() * 2.0) }).collect();
+    let pes = rng.vals(e, 0.9, 1.1);
+    let (idx, w) = (zeros::<i32>(&[t, k]), zeros::<f32>(&[t, k]));
+    gk::router_topk(&idx, &w, &up_bf(&logits, &[t, e]), &up_bf(&pes, &[e]), k, t).unwrap().sync_on(&s).unwrap();
+    let (gi, gw) = (host(&idx), host(&w));
+    let mut idx_diff = 0;
+    let mut wmax = 0f32;
+    for r in 0..t {
+        let (ci, cw) = cr::route(&logits[r * e..(r + 1) * e], k, &pes);
+        for j in 0..k {
+            if gi[r * k + j] as usize != ci[j] {
+                idx_diff += 1;
+            }
+            wmax = wmax.max((gw[r * k + j] - cw[j]).abs() / cw[j].abs().max(1e-6));
+        }
+    }
+    println!("router_topk: {idx_diff} of {} indices differ, max relative weight difference {wmax:e}", t * k);
+    assert_eq!(idx_diff, 0);
+    assert!(wmax < 1e-5);
+    // moe_combine.
+    let (n, rows) = (2816usize, t * k);
+    let y = rng.rows(rows, n, 1.0);
+    let inv: Vec<i32> = (0..rows).map(|i| ((i * 17) % rows) as i32).collect();
+    let o = zeros::<bf16>(&[t, n]);
+    gk::moe_combine(&o, &up_bf(&y, &[rows, n]), &up(inv.clone(), &[rows]), &up(gw.clone(), &[rows]), k, t)
+        .unwrap()
+        .sync_on(&s)
+        .unwrap();
+    let mut want = vec![0f32; t * n];
+    for r in 0..t {
+        for c in 0..n {
+            let mut acc = 0f32;
+            for j in 0..k {
+                acc += y[inv[r * k + j] as usize * n + c] * gw[r * k + j];
+            }
+            want[r * n + c] = bf(acc);
+        }
+    }
+    let (mx, _) = compare("moe_combine", &host_bf(&o), &want);
+    assert!(mx <= 1);
+}
+
+#[test]
+fn head_norm_rope_matches_cpu() {
+    let s = stream();
+    let mut rng = Rng(3);
+    let t = 13usize;
+    let pos: Vec<i32> = (0..t as i32).map(|i| i * 97 + 3).collect();
+    // (heads, head_dim, theta, rotated pairs, weighted, rope, row stride extra)
+    for &(h, d, theta, rot, weighted, rope, extra) in &[
+        (16usize, 256usize, 1e4f64, 128usize, true, true, 0usize),
+        (8, 256, 1e4, 128, true, true, 2048),
+        (8, 256, 1e4, 128, false, false, 2048),
+        (16, 512, 1e6, 64, true, true, 0),
+        (2, 512, 1e6, 64, false, false, 0),
+    ] {
+        let c = h * d;
+        let stride = c + extra;
+        let x = rng.rows(t, stride, 1.0);
+        let w = rng.vals(d, 0.05, 1.5);
+        let inv = rope_inv_freq(theta, d, rot);
+        let o = zeros::<bf16>(&[t, c]);
+        let xd = up_bf(&x, &[t, stride]);
+        let (wd, pd, id) = (up_bf(&w, &[d]), up(pos.clone(), &[t]), up(inv.clone(), &[d / 2]));
+        unsafe {
+            gk::g4_head_norm_rope(o.device_pointer(), xd.device_pointer(), stride, t, h, d, &wd, weighted, rope, &pd, &id, EPS)
+                .unwrap()
+                .sync_on(&s)
+                .unwrap()
+        };
+        let mut want = Vec::new();
+        for r in 0..t {
+            want.extend(cr::head_norm_rope(&x[r * stride..r * stride + c], h, d, weighted.then_some(&w[..]),
+                                           rope.then_some((&inv[..], pos[r] as u32)), EPS));
+        }
+        let (mx, f) = compare(&format!("head_norm_rope h={h} d={d} w={weighted} rope={rope}"), &host_bf(&o), &want);
+        assert!(mx <= 1 && f < 0.02);
+    }
+}
+
+/// A packed tree with long prefixes (several sliding windows) and short suffixes.
+fn tree() -> DecisionBatch {
+    let mut b = DecisionBatch::default();
+    b.push_request(&[1; 150], &[(&[2; 7], 2), (&[3; 40], 2), (&[4; 1], 2)]).unwrap();
+    b.push_request(&[5; 9], &[(&[6; 33], 2)]).unwrap();
+    b.push_request(&[7; 70], &[(&[8; 2], 2), (&[9; 5], 2)]).unwrap();
+    b
+}
+
+#[test]
+fn attention_matches_f64_reference_for_every_mask() {
+    let s = stream();
+    let mut rng = Rng(19);
+    let b = tree();
+    let t = b.num_tokens();
+    let lay = Layout::new(&b);
+    for &(hq, hk, d, mask) in &[
+        (16usize, 8usize, 256usize, G4Mask::Sliding(32)),
+        (16, 8, 256, G4Mask::Sliding(1)),
+        (16, 2, 512, G4Mask::BlockBidirectional),
+        (16, 2, 512, G4Mask::Causal),
+        (4, 2, 256, G4Mask::Sliding(24)),
+        (4, 1, 512, G4Mask::BlockBidirectional),
+    ] {
+        // q, k normed-scale magnitudes (scale 1.0 attention on RMS-normed heads).
+        let q: Vec<f32> = (0..t * hq * d).map(|_| bf(rng.normal() * 0.25)).collect();
+        let k: Vec<f32> = (0..t * hk * d).map(|_| bf(rng.normal() * 0.25)).collect();
+        let v: Vec<f32> = (0..t * hk * d).map(|_| bf(rng.normal())).collect();
+        let tiles = G4AttnTiles::for_head_dim(d, hq / hk);
+        let mut plan = G4AttnPlan::new(&b.segments, tiles.bm, mask);
+        let items = G4AttnPlan::max_items(t, b.segments.len(), tiles.bm);
+        plan.pad_to(items);
+        let (qd, kd, vd) = (up_bf(&q, &[t, hq * d]), up_bf(&k, &[t, hk * d]), up_bf(&v, &[t, hk * d]));
+        let o = zeros::<bf16>(&[t, hq * d]);
+        let work = up(plan.work.clone(), &[plan.work.len()]);
+        let args = G4AttnArgs {
+            out: o.device_pointer(),
+            q: qd.device_pointer(),
+            k: kd.device_pointer(),
+            v: vd.device_pointer(),
+            work: work.device_pointer(),
+            num_items: items,
+            heads: hq,
+            kv_heads: hk,
+            head_dim: d,
+            scale: 1.0,
+            window: mask.window(),
+        };
+        unsafe { gk::g4_attn(args, tiles).unwrap().sync_on(&s).unwrap() };
+        let m = match mask {
+            G4Mask::Sliding(w) => Mask::Sliding(w),
+            G4Mask::BlockBidirectional => Mask::BlockBidirectional,
+            G4Mask::Causal => Mask::Causal,
+        };
+        let want = cr::attention(&q, &k, &v, t, hq, hk, d, 1.0, &lay, m);
+        let name = format!("g4_attn hq={hq} hk={hk} d={d} {mask:?}");
+        let got = host_bf(&o);
+        let (_, f) = compare(&name, &got, &want);
+        assert!(f < 0.01, "{mask:?}");
+        assert_eq!(violations(&name, &got, &want, d, 2f32.powi(-12)), 0, "{mask:?}");
+    }
+}
+
+#[test]
+fn attention_branch_alone_is_bit_identical() {
+    let s = stream();
+    let mut rng = Rng(23);
+    let full = tree();
+    // The second request alone.
+    let mut alone = DecisionBatch::default();
+    alone.push_request(&[5; 9], &[(&[6; 33], 2)]).unwrap();
+    let off = 150 + 7 + 40 + 1; // its first row in the packed batch
+    for &(hq, hk, d, mask) in &[(16usize, 8usize, 256usize, G4Mask::Sliding(16)), (16, 2, 512, G4Mask::BlockBidirectional)] {
+        let t = full.num_tokens();
+        let q: Vec<f32> = (0..t * hq * d).map(|_| bf(rng.normal() * 0.25)).collect();
+        let k: Vec<f32> = (0..t * hk * d).map(|_| bf(rng.normal() * 0.25)).collect();
+        let v: Vec<f32> = (0..t * hk * d).map(|_| bf(rng.normal())).collect();
+        let tiles = G4AttnTiles::for_head_dim(d, hq / hk);
+        let run = |b: &DecisionBatch, r0: usize| -> Vec<f32> {
+            let n = b.num_tokens();
+            let mut plan = G4AttnPlan::new(&b.segments, tiles.bm, mask);
+            let items = plan.num_items();
+            plan.pad_to(items);
+            let sl = |x: &Vec<f32>, c: usize| x[r0 * c..(r0 + n) * c].to_vec();
+            let (qd, kd, vd) = (up_bf(&sl(&q, hq * d), &[n, hq * d]), up_bf(&sl(&k, hk * d), &[n, hk * d]),
+                                up_bf(&sl(&v, hk * d), &[n, hk * d]));
+            let o = zeros::<bf16>(&[n, hq * d]);
+            let work = up(plan.work.clone(), &[plan.work.len()]);
+            let args = G4AttnArgs { out: o.device_pointer(), q: qd.device_pointer(), k: kd.device_pointer(),
+                                    v: vd.device_pointer(), work: work.device_pointer(), num_items: items, heads: hq,
+                                    kv_heads: hk, head_dim: d, scale: 1.0, window: mask.window() };
+            unsafe { gk::g4_attn(args, tiles).unwrap().sync_on(&s).unwrap() };
+            host_bf(&o)
+        };
+        let packed = run(&full, 0);
+        let one = run(&alone, off);
+        let n = alone.num_tokens();
+        assert_eq!(packed[off * hq * d..(off + n) * hq * d], one[..], "{mask:?}: packed != alone");
+        println!("g4_attn {mask:?}: the request alone equals its rows packed, bit for bit");
+    }
+}
+
+/// The NVFP4 GEMM on the tile shapes the Gemma 4 projections need (BN = 64 for N or split not a multiple of 128,
+/// BK = 64 for K = 704 / 2112), against the QDQ product (bf16-rounded dequantized operands, f32 sums). Tolerance:
+/// one bf16 ulp plus 2^-8 of Σ|x·w| (the QDQ operands are each within 2^-9 of the exact values the kernel multiplies).
+#[test]
+fn nvfp4_gemm_tiles_for_gemma4_shapes() {
+    let s = stream();
+    let sms = Context::new(0).unwrap().multiprocessor_count().unwrap() as usize;
+    let mut rng = Rng(29);
+    let mut failures = Vec::new();
+    // (rows, N, K, split)
+    for &(t, n, k, split) in &[(37usize, 256usize, 256usize, 128usize), (37, 1408, 2816, 704), (200, 2816, 704, 2816),
+                               (5, 4224, 2816, 2112), (130, 2816, 2112, 2816), (3, 128, 256, 64), (17, 256, 64, 256),
+                               (9, 384, 256, 192)] {
+        let x: Vec<f32> = rng.rows(t, k, 1.0);
+        let igs = 500.0f32;
+        let mut xq = Vec::new();
+        let mut xs = Vec::new();
+        let mut xdq = Vec::new();
+        for r in 0..t {
+            let (p, sc, dq) = cr::quantize_row(&x[r * k..(r + 1) * k], igs);
+            xq.extend(p);
+            xs.extend(sc);
+            xdq.extend(dq);
+        }
+        let wp: Vec<u8> = (0..n * k / 2).map(|_| (rng.next() & 0xff) as u8).collect();
+        let ws: Vec<u8> = (0..n * k / 16).map(|_| 0x30 + (rng.next() % 16) as u8).collect();
+        let (wgs_lo, wgs_hi) = (900.0f32, 1300.0f32);
+        let mut w = Vec::new();
+        for r in 0..n {
+            let wgs = if r < split { wgs_lo } else { wgs_hi };
+            w.extend(cr::dequant_weight(&wp[r * k / 2..(r + 1) * k / 2], &ws[r * k / 16..(r + 1) * k / 16], wgs, 1, k));
+        }
+        let parts: Vec<(usize, f32)> = if split < n { vec![(split, wgs_lo), (n - split, wgs_hi)] } else { vec![(n, wgs_lo)] };
+        let alpha = RawAlpha::for_parts(igs, &parts).unwrap();
+        let wl = HostLinear { w: w.clone(), n, k, igs: None, exact: None };
+        let want = cr::matmul(&xdq, t, &wl, true);
+        let mag: Vec<f32> = (0..t * n).map(|i| {
+            let (r, c) = (i / n, i % n);
+            (0..k).map(|j| (xdq[r * k + j] * w[c * k + j]).abs()).sum()
+        }).collect();
+        let xq_t = up(xq.iter().map(|&b| f4e2m1fnx2::from_bits(b)).collect::<Vec<_>>(), &[t, k / 2]);
+        let xs_t = up(xs.iter().map(|&b| f8e4m3fn(b)).collect::<Vec<_>>(), &[t, k / 16]);
+        let wp_t = up(wp.iter().map(|&b| f4e2m1fnx2::from_bits(b)).collect::<Vec<_>>(), &[n, k / 2]);
+        let ws_t = up(ws.iter().map(|&b| f8e4m3fn(b)).collect::<Vec<_>>(), &[n, k / 16]);
+        let chosen = sysone::engine::gemma4::kernels::gemm_tiles(n, k, alpha.split_n).unwrap();
+        let mut configs = vec![chosen];
+        if n % 128 == 0 && alpha.split_n % 128 == 0 && k % 128 == 0 {
+            configs.push(nvfp4::GemmTiles::DEFAULT);
+        }
+        for tiles in configs {
+            let z = zeros::<bf16>(&[t, n]);
+            nvfp4::gemm_raw_op(&xq_t, &xs_t, &wp_t, &ws_t, alpha, z.clone(), tiles, sms).unwrap().sync_on(&s).unwrap();
+            let got = host_bf(&z);
+            let mut bad = 0;
+            let mut cols_bad = std::collections::BTreeSet::new();
+            for i in 0..t * n {
+                let ulp = bf16::from_f32(want[i].abs()).to_f32() * 2f32.powi(-7);
+                if !((got[i] - want[i]).abs() <= ulp + mag[i] * 2f32.powi(-8)) {
+                    bad += 1;
+                    cols_bad.insert((i % n) / 64);
+                }
+            }
+            println!("gemm_nvfp4 [{t}x{k}]x[{n}] split {split} tiles bn {} bk {}: {bad} of {} outputs out of tolerance; \
+                      64-column blocks with errors {:?}", tiles.bn, tiles.bk, t * n, cols_bad.iter().take(12).collect::<Vec<_>>());
+            if bad > 0 {
+                failures.push((t, n, k, split, tiles.bn, tiles.bk));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}

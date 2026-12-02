@@ -1054,3 +1054,45 @@ mod tests {
         assert!(split_batch(&b, |x| x.num_tokens() <= 12).is_err());
     }
 }
+
+/// What the server and the bulk workers need from a GPU engine of either model family.
+pub trait GpuDecisionEngine: DecisionEngine {
+    /// Free and total device memory.
+    fn memory(&self) -> Result<(usize, usize)>;
+    fn device_name(&self) -> Result<String>;
+    fn arch(&self) -> String;
+}
+
+impl GpuDecisionEngine for GpuEngine {
+    fn memory(&self) -> Result<(usize, usize)> {
+        GpuEngine::memory(self)
+    }
+    fn device_name(&self) -> Result<String> {
+        GpuEngine::device_name(self)
+    }
+    fn arch(&self) -> String {
+        self.arch.clone()
+    }
+}
+
+impl GpuDecisionEngine for crate::engine::gemma4::engine::Gemma4Engine {
+    fn memory(&self) -> Result<(usize, usize)> {
+        crate::engine::gemma4::engine::Gemma4Engine::memory(self)
+    }
+    fn device_name(&self) -> Result<String> {
+        crate::engine::gemma4::engine::Gemma4Engine::device_name(self)
+    }
+    fn arch(&self) -> String {
+        self.arch.clone()
+    }
+}
+
+/// Load the GPU engine of the checkpoint's model family (`config.json` `model_type`): [`GpuEngine`] for
+/// elephant-1 (`qwen3_5`), [`Gemma4Engine`](crate::engine::gemma4::engine::Gemma4Engine) for `gemma4`.
+pub fn load_gpu_engine(model_dir: &Path, slot_ids: &[u32], opts: EngineOptions) -> Result<Box<dyn GpuDecisionEngine>> {
+    if crate::engine::config::model_type(model_dir)? == "gemma4" {
+        Ok(Box::new(crate::engine::gemma4::engine::Gemma4Engine::load(model_dir, slot_ids, opts)?))
+    } else {
+        Ok(Box::new(GpuEngine::load(model_dir, slot_ids, opts)?))
+    }
+}

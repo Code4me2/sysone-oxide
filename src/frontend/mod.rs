@@ -61,7 +61,12 @@ fn readout_attention(model_dir: &Path) -> Result<bool> {
         bail!("readout {r:?} is not supported (slot_lm only)");
     }
     let mut attention = field("attention").unwrap_or_else(|| "causal".into());
-    let overrides = config.as_ref().and_then(|c| c.get("modeling_overrides")).filter(|o| !o.is_null());
+    // groundhog-1 (gemma4) declares the same block under `baseten_modeling_overrides`; it is read only when
+    // `modeling_overrides` is absent (docs/G0.md, "Open problems": qev's serve.patch reads `modeling_overrides` only).
+    let overrides = config
+        .as_ref()
+        .and_then(|c| c.get("modeling_overrides").filter(|o| !o.is_null()).or_else(|| c.get("baseten_modeling_overrides")))
+        .filter(|o| !o.is_null());
     if let Some(o) = overrides {
         if let Some(r) = o.get("readout").and_then(|v| v.as_str())
             && r != "slot_lm"
