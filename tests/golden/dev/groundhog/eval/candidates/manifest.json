@@ -16,5 +16,17 @@
    "bytes": 1291498,
    "sha256": "ae357910a9abc9a9016acd5d3af846cc3d69b10b7e58b8f8759a4574e7ad4adb"
   }
+ },
+ "sysone_g1b_fp4": {
+  "candidates/sysone_g1b_fp4/eval/part-000.json": {
+   "bytes": 1290942,
+   "sha256": "fddf0c84ed95413049e2b268a7086f353e112addafb9dd8dbef42c5be1af4be9"
+  }
+ },
+ "sysone_g1b_qdq": {
+  "candidates/sysone_g1b_qdq/eval/part-000.json": {
+   "bytes": 1291515,
+   "sha256": "cfc7b40d54dc2369a7193a0c6eb00b792d0f391b7e4b218d6d63b4443bb9208c"
+  }
  }
 }
