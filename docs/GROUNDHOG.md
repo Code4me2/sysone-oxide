@@ -80,6 +80,8 @@ A first-principles estimate for GB10 at 16k-token batches is about 18–20k tok/
     - the GPU forward with correctness-first kernels: sliding window, both head dims, MoE.
   - Elephant must stay bit-identical.
   - Then evaluate against R1's committed gates.
+  - Done: docs/G0.md "Evaluation against R1's gates" (all gates pass with the reference's SDPA-block attention and
+    QDQ GEMM numerics; the FP4-MMA mode fails only the layer-0 hidden-state gate).
 - **G1 — MoE speed:** routing, gather + per-expert quantize, grouped NVFP4 GEMMs with fixed tiling (batch-invariant),
   and a deterministic combine.
 - **G2 — attention speed:** sliding-window segment attention and the norm/RoPE fusions.
