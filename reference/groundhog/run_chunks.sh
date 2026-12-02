@@ -3,6 +3,7 @@
 # ~4.5 min, runs ~20 min of requests, writes a part file and releases the lock), then merge the parts.
 #   bash reference/groundhog/run_chunks.sh corpus gh_batched --path batched
 #   bash reference/groundhog/run_chunks.sh eval gh_eval_perq --path per_question
+#   bash reference/groundhog/run_chunks.sh corpus bf_batched --path batched --weights bf16     (B1)
 set -euo pipefail
 SET=$1; NAME=$2; shift 2
 HERE=$(cd "$(dirname "$0")" && pwd -P)
@@ -19,4 +20,4 @@ for i in $(seq 1 40); do
     *) echo "[$NAME] unexpected end of chunk; see $LOG/$SET-$NAME.log" >&2; exit 1 ;;
   esac
 done
-"$PY" -I "$HERE/run.py" --set "$SET" --name "$NAME" --merge
+"$PY" -I "$HERE/run.py" --set "$SET" --name "$NAME" "$@" --merge

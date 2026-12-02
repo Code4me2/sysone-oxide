@@ -11,6 +11,11 @@ Paths (all through qev's own FastAPI app, `?debug=1&debias=k`, so responses and 
   per_question          one [1, P + S_i] forward per branch, no cache (train.common.batch_scores at batch 1)
   per_question_batched  all branches of a request as one right-padded [N, P + max S] forward, no cache
 
+--weights bf16 (B1, docs/B1.md) runs the same paths on the unquantized source checkpoint (ghref.WEIGHTS: no weight
+dequant, no activation QDQ); its run names start with bf_ (R1's W4A4 runs with gh_), and the two never mix:
+    scripts/gpu.sh venv-groundhog/bin/python -I reference/groundhog/run.py --weights bf16 --set corpus --path batched \
+        --name bf_batched
+
 Per request: status, response (minus timing), and per branch the slot logits (fp32 head, softcapped), the
 probabilities (softmax, T = 1), token counts and sha256 of the token ids. Corpus requests marked `taps` in
 corpus.json also get their hidden states (every prefix and suffix row, the TAPS of ghref) captured from this
@@ -148,7 +153,7 @@ def run(args) -> None:
         print(f"{args.name}: complete ({len(done)} requests)")
         return
     fork = args.path if args.path in ("batched", "sequential") else "sequential"
-    engine = ghref.load_engine(fork)
+    engine = ghref.load_engine(fork, weights=args.weights)
     if args.attention == "causal":
         # Diagnostic only (docs/R1.md): what stock serve.patch serves, since it reads `modeling_overrides` and the
         # checkpoint declares `baseten_modeling_overrides`, so ReadoutConfig falls back to causal attention.
@@ -223,8 +228,9 @@ def run(args) -> None:
     part = {"name": args.name, "set": args.set,
             "config": {"path": args.path, "engine_fork_mode": engine.info.fork_mode, "head_dtype": engine.head_dtype,
                        **({"attention_override": "causal"} if args.attention == "causal" else {}),
-                       "attention": engine.readout.config.attention, "qdq": engine.info.extra["qdq"]},
-            "provenance": ghref.provenance({"load_seconds": round(load_s, 1)}),
+                       "attention": engine.readout.config.attention, "qdq": engine.info.extra["qdq"],
+                       **({"weights": args.weights} if args.weights != "qdq" else {})},
+            "provenance": ghref.provenance({"load_seconds": round(load_s, 1)}, weights=args.weights),
             "batched_fallbacks": fallbacks, "results": results}
     out = PARTS / args.set / args.name
     out.mkdir(parents=True, exist_ok=True)
@@ -299,8 +305,13 @@ def main() -> None:
     ap.add_argument("--only", default=None)
     ap.add_argument("--attention", default="noncausal", choices=["noncausal", "causal"],
                     help="causal: diagnostic run of what stock serve.patch serves (not a reference path)")
+    ap.add_argument("--weights", default="qdq", choices=sorted(ghref.WEIGHTS),
+                    help="qdq: R1's W4A4 QDQ reference (runs gh_*); bf16: B1's unquantized reference (runs bf_*)")
     ap.add_argument("--merge", action="store_true")
     args = ap.parse_args()
+    prefix = ghref.WEIGHTS[args.weights][2]
+    if not args.name.startswith(prefix):
+        ap.error(f"--weights {args.weights} runs are named {prefix}*")
     if args.merge:
         merge(args)
     else:

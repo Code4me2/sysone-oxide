@@ -44,6 +44,7 @@ hardware, not an automatically current support matrix or a new optimized-qev com
 | [GROUNDHOG](GROUNDHOG.md), [G0](G0.md) | groundhog-1 (Gemma 4 MoE) plan; the correctness-first Gemma 4 engine |
 | [R1](R1.md) | groundhog-1 W4A4 QDQ reference, goldens, reference noise and the `[groundhog.*]` gates |
 | [G1](G1.md) | groundhog-1 speed: grouped MoE without host sync, CUDA graphs, time budget |
+| [B1](B1.md) | groundhog-1 bf16 reference, W4A4 quantization cost and the bf16-anchored `[groundhog_bf16.*]` gates |
 
 ### Historical operational collaboration material
 
