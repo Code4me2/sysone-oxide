@@ -1,0 +1,1166 @@
+{
+  "format": "sysone-render-golden-v1",
+  "generator": {
+    "script": "reference/groundhog/render_golden.py",
+    "shim": "reference/qev_shim.py",
+    "corpus": "reference/corpus/requests.jsonl",
+    "corpus_sha256": "32dc95092ab1af4e9cd7373b872fa6cf8928a404d7fcaae8ef6a7d5fa5c5f6e8",
+    "corpus_extra": "reference/groundhog/corpus_extra.jsonl",
+    "corpus_extra_sha256": "66e27dd228afd0c93b1752665c498326c2ff3b917befb4c929c5f13f27d05069",
+    "sha256": {
+      "groundhog/render_golden.py": "667c3074d47101ffcfe4c2eb2346a88c26ec3e0c8336e751c26fdb3dd6e8b3a4",
+      "render_golden.py": "1cb0ecf74dd5adc3254977fe693779c07a36b5a675718d7237781ae255a83319",
+      "qev_shim.py": "38c4cbee009a4d46038d124190bdc087d55b2fb364b96718ac78dd1addb7d4e4",
+      "corpus/generate.py": "6bc907dcf4e5689faac49856893863a23c62f8c0158b71c1f96cfc1061dc00d0"
+    }
+  },
+  "reference": {
+    "onejev_commit": "81ce62f1597c91e46767d4d02d6ac2e18534fe94",
+    "serve_patch": "baselabs/groundhog-1@f4e4a46e/serve.patch",
+    "serve_patch_sha256": "c76a20d7367daa18575d13570505ca1a8cad1f89ab4f9dce6c901ce6b7d481ba",
+    "qev_path": "/home/velvet/Desktop/sysone-ref/OneJev-groundhog",
+    "prompt_version": "qev-labels-v2",
+    "system_prompt": "Apply the question to the state. Choose exactly one of the listed options. Respond with only its uppercase letter, with no explanation or reasoning.",
+    "served_model_name": "groundhog-1",
+    "server_entry": "qev.server.create_app via starlette TestClient",
+    "fork_mode": "sequential",
+    "attention": "noncausal",
+    "attention_source": "config.json baseten_modeling_overrides (serve.patch reads modeling_overrides; set explicitly, docs/R1.md)",
+    "readout": "slot_lm",
+    "template_kwargs": {
+      "enable_thinking": false
+    }
+  },
+  "checkpoint": {
+    "path": "/home/velvet/Desktop/hf_models/groundhog-1-nvfp4",
+    "sha256": {
+      "tokenizer.json": "cc8d3a0ce36466ccc1278bf987df5f71db1719b9ca6b4118264f45cb627bfe0f",
+      "tokenizer_config.json": "e37d5a52267581a2363e50987ca91425f5131b8b4076e556f48c38e37477ca22",
+      "chat_template.jinja": "ae53464bf3be25802b3a5b37def7fd89667067d7577049b3b2d74c4d8de4c6d4",
+      "config.json": "55df9dea4f5e200408a7a0697d3726fa0bb15ee78f7e88634af80f2b95e635bb",
+      "readout.json": "96ea8a5c6ecfc30c20cdd369762db5997c5f4fb9821ce0a0318941343eb5e8ba"
+    }
+  },
+  "versions": {
+    "python": "3.12.3",
+    "machine": "aarch64",
+    "transformers": "5.17.0",
+    "tokenizers": "0.23.3",
+    "torch": "2.13.0+cu132",
+    "pydantic": "2.14.1",
+    "pydantic_core": "2.50.1",
+    "fastapi": "0.143.1",
+    "starlette": "1.8.0",
+    "httpx": "0.28.1",
+    "jinja2": "3.1.6",
+    "qev": "0.1.0"
+  },
+  "limits": {
+    "max_branch_tokens": 32768,
+    "max_request_tokens": 65536
+  },
+  "tokenizer": {
+    "pad_id": 0,
+    "eos_id": 1,
+    "max_slots": 256,
+    "template_kwargs": {
+      "enable_thinking": false
+    }
+  },
+  "slots": [
+    {
+      "label": "A",
+      "id": 236776
+    },
+    {
+      "label": "B",
+      "id": 236799
+    },
+    {
+      "label": "C",
+      "id": 236780
+    },
+    {
+      "label": "D",
+      "id": 236796
+    },
+    {
+      "label": "E",
+      "id": 236788
+    },
+    {
+      "label": "F",
+      "id": 236811
+    },
+    {
+      "label": "G",
+      "id": 236823
+    },
+    {
+      "label": "H",
+      "id": 236814
+    },
+    {
+      "label": "I",
+      "id": 236777
+    },
+    {
+      "label": "J",
+      "id": 236863
+    },
+    {
+      "label": "K",
+      "id": 236855
+    },
+    {
+      "label": "L",
+      "id": 236798
+    },
+    {
+      "label": "M",
+      "id": 236792
+    },
+    {
+      "label": "N",
+      "id": 236797
+    },
+    {
+      "label": "O",
+      "id": 236806
+    },
+    {
+      "label": "P",
+      "id": 236791
+    },
+    {
+      "label": "Q",
+      "id": 236935
+    },
+    {
+      "label": "R",
+      "id": 236794
+    },
+    {
+      "label": "S",
+      "id": 236773
+    },
+    {
+      "label": "T",
+      "id": 236774
+    },
+    {
+      "label": "U",
+      "id": 236836
+    },
+    {
+      "label": "V",
+      "id": 236847
+    },
+    {
+      "label": "W",
+      "id": 236824
+    },
+    {
+      "label": "X",
+      "id": 236917
+    },
+    {
+      "label": "Y",
+      "id": 236874
+    },
+    {
+      "label": "Z",
+      "id": 236953
+    },
+    {
+      "label": "AA",
+      "id": 8686
+    },
+    {
+      "label": "AB",
+      "id": 3066
+    },
+    {
+      "label": "AC",
+      "id": 2714
+    },
+    {
+      "label": "AD",
+      "id": 2466
+    },
+    {
+      "label": "AE",
+      "id": 14196
+    },
+    {
+      "label": "AF",
+      "id": 11558
+    },
+    {
+      "label": "AG",
+      "id": 2807
+    },
+    {
+      "label": "AH",
+      "id": 20211
+    },
+    {
+      "label": "AI",
+      "id": 12553
+    },
+    {
+      "label": "AJ",
+      "id": 57902
+    },
+    {
+      "label": "AK",
+      "id": 9978
+    },
+    {
+      "label": "AL",
+      "id": 1565
+    },
+    {
+      "label": "AM",
+      "id": 1936
+    },
+    {
+      "label": "AN",
+      "id": 1536
+    },
+    {
+      "label": "AO",
+      "id": 70713
+    },
+    {
+      "label": "AP",
+      "id": 2663
+    },
+    {
+      "label": "AQ",
+      "id": 80055
+    },
+    {
+      "label": "AR",
+      "id": 1425
+    },
+    {
+      "label": "AS",
+      "id": 2371
+    },
+    {
+      "label": "AT",
+      "id": 1375
+    },
+    {
+      "label": "AU",
+      "id": 22258
+    },
+    {
+      "label": "AV",
+      "id": 7008
+    },
+    {
+      "label": "AW",
+      "id": 35066
+    },
+    {
+      "label": "AX",
+      "id": 26428
+    },
+    {
+      "label": "AY",
+      "id": 5790
+    },
+    {
+      "label": "AZ",
+      "id": 25862
+    },
+    {
+      "label": "BA",
+      "id": 6552
+    },
+    {
+      "label": "BB",
+      "id": 20804
+    },
+    {
+      "label": "BC",
+      "id": 5901
+    },
+    {
+      "label": "BD",
+      "id": 11217
+    },
+    {
+      "label": "BE",
+      "id": 12051
+    },
+    {
+      "label": "BF",
+      "id": 28671
+    },
+    {
+      "label": "BG",
+      "id": 54684
+    },
+    {
+      "label": "BH",
+      "id": 48367
+    },
+    {
+      "label": "BI",
+      "id": 11526
+    },
+    {
+      "label": "BJ",
+      "id": 127017
+    },
+    {
+      "label": "BK",
+      "id": 74610
+    },
+    {
+      "label": "BL",
+      "id": 8017
+    },
+    {
+      "label": "BM",
+      "id": 16070
+    },
+    {
+      "label": "BN",
+      "id": 10589
+    },
+    {
+      "label": "BO",
+      "id": 8791
+    },
+    {
+      "label": "BP",
+      "id": 17991
+    },
+    {
+      "label": "BR",
+      "id": 12357
+    },
+    {
+      "label": "BS",
+      "id": 5580
+    },
+    {
+      "label": "BT",
+      "id": 24219
+    },
+    {
+      "label": "BU",
+      "id": 8462
+    },
+    {
+      "label": "BV",
+      "id": 82085
+    },
+    {
+      "label": "BW",
+      "id": 75007
+    },
+    {
+      "label": "BX",
+      "id": 121922
+    },
+    {
+      "label": "BY",
+      "id": 19470
+    },
+    {
+      "label": "CA",
+      "id": 5635
+    },
+    {
+      "label": "CB",
+      "id": 26204
+    },
+    {
+      "label": "CC",
+      "id": 3129
+    },
+    {
+      "label": "CD",
+      "id": 6329
+    },
+    {
+      "label": "CE",
+      "id": 4660
+    },
+    {
+      "label": "CF",
+      "id": 13880
+    },
+    {
+      "label": "CG",
+      "id": 17956
+    },
+    {
+      "label": "CH",
+      "id": 2293
+    },
+    {
+      "label": "CI",
+      "id": 9575
+    },
+    {
+      "label": "CK",
+      "id": 20045
+    },
+    {
+      "label": "CL",
+      "id": 5094
+    },
+    {
+      "label": "CM",
+      "id": 10087
+    },
+    {
+      "label": "CN",
+      "id": 9353
+    },
+    {
+      "label": "CO",
+      "id": 2457
+    },
+    {
+      "label": "CP",
+      "id": 7618
+    },
+    {
+      "label": "CR",
+      "id": 6459
+    },
+    {
+      "label": "CS",
+      "id": 6786
+    },
+    {
+      "label": "CT",
+      "id": 1692
+    },
+    {
+      "label": "CU",
+      "id": 33186
+    },
+    {
+      "label": "CV",
+      "id": 20741
+    },
+    {
+      "label": "CW",
+      "id": 63746
+    },
+    {
+      "label": "CX",
+      "id": 82279
+    },
+    {
+      "label": "CY",
+      "id": 40736
+    },
+    {
+      "label": "DA",
+      "id": 7172
+    },
+    {
+      "label": "DB",
+      "id": 6270
+    },
+    {
+      "label": "DC",
+      "id": 12622
+    },
+    {
+      "label": "DD",
+      "id": 21738
+    },
+    {
+      "label": "DE",
+      "id": 4070
+    },
+    {
+      "label": "DF",
+      "id": 7332
+    },
+    {
+      "label": "DG",
+      "id": 65899
+    },
+    {
+      "label": "DH",
+      "id": 54634
+    },
+    {
+      "label": "DI",
+      "id": 9982
+    },
+    {
+      "label": "DJ",
+      "id": 43793
+    },
+    {
+      "label": "DK",
+      "id": 12536
+    },
+    {
+      "label": "DL",
+      "id": 30455
+    },
+    {
+      "label": "DM",
+      "id": 23390
+    },
+    {
+      "label": "DN",
+      "id": 48774
+    },
+    {
+      "label": "DO",
+      "id": 10009
+    },
+    {
+      "label": "DP",
+      "id": 10904
+    },
+    {
+      "label": "DR",
+      "id": 7560
+    },
+    {
+      "label": "DS",
+      "id": 8925
+    },
+    {
+      "label": "DT",
+      "id": 18540
+    },
+    {
+      "label": "DU",
+      "id": 11965
+    },
+    {
+      "label": "DV",
+      "id": 80850
+    },
+    {
+      "label": "DW",
+      "id": 42771
+    },
+    {
+      "label": "DX",
+      "id": 39399
+    },
+    {
+      "label": "DY",
+      "id": 87207
+    },
+    {
+      "label": "EA",
+      "id": 37553
+    },
+    {
+      "label": "EB",
+      "id": 56343
+    },
+    {
+      "label": "EC",
+      "id": 5856
+    },
+    {
+      "label": "ED",
+      "id": 2413
+    },
+    {
+      "label": "EE",
+      "id": 10421
+    },
+    {
+      "label": "EF",
+      "id": 28135
+    },
+    {
+      "label": "EG",
+      "id": 63426
+    },
+    {
+      "label": "EH",
+      "id": 101722
+    },
+    {
+      "label": "EI",
+      "id": 73344
+    },
+    {
+      "label": "EK",
+      "id": 46570
+    },
+    {
+      "label": "EL",
+      "id": 3387
+    },
+    {
+      "label": "EM",
+      "id": 3158
+    },
+    {
+      "label": "EN",
+      "id": 1439
+    },
+    {
+      "label": "EO",
+      "id": 6864
+    },
+    {
+      "label": "EP",
+      "id": 13237
+    },
+    {
+      "label": "EQ",
+      "id": 38254
+    },
+    {
+      "label": "ER",
+      "id": 1089
+    },
+    {
+      "label": "ES",
+      "id": 1740
+    },
+    {
+      "label": "ET",
+      "id": 2406
+    },
+    {
+      "label": "EU",
+      "id": 30722
+    },
+    {
+      "label": "EV",
+      "id": 22486
+    },
+    {
+      "label": "EW",
+      "id": 108534
+    },
+    {
+      "label": "EX",
+      "id": 2201
+    },
+    {
+      "label": "EZ",
+      "id": 79526
+    },
+    {
+      "label": "FA",
+      "id": 4815
+    },
+    {
+      "label": "FB",
+      "id": 38131
+    },
+    {
+      "label": "FC",
+      "id": 11962
+    },
+    {
+      "label": "FD",
+      "id": 35023
+    },
+    {
+      "label": "FE",
+      "id": 17179
+    },
+    {
+      "label": "FF",
+      "id": 5495
+    },
+    {
+      "label": "FG",
+      "id": 40807
+    },
+    {
+      "label": "FH",
+      "id": 75536
+    },
+    {
+      "label": "FI",
+      "id": 8537
+    },
+    {
+      "label": "FK",
+      "id": 49512
+    },
+    {
+      "label": "FL",
+      "id": 7750
+    },
+    {
+      "label": "FM",
+      "id": 37413
+    },
+    {
+      "label": "FN",
+      "id": 32479
+    },
+    {
+      "label": "FO",
+      "id": 12041
+    },
+    {
+      "label": "FP",
+      "id": 22591
+    },
+    {
+      "label": "FR",
+      "id": 11869
+    },
+    {
+      "label": "FS",
+      "id": 16164
+    },
+    {
+      "label": "FT",
+      "id": 7627
+    },
+    {
+      "label": "FU",
+      "id": 44519
+    },
+    {
+      "label": "FW",
+      "id": 27330
+    },
+    {
+      "label": "FX",
+      "id": 36991
+    },
+    {
+      "label": "FY",
+      "id": 57954
+    },
+    {
+      "label": "GA",
+      "id": 10032
+    },
+    {
+      "label": "GB",
+      "id": 8242
+    },
+    {
+      "label": "GC",
+      "id": 11925
+    },
+    {
+      "label": "GD",
+      "id": 29138
+    },
+    {
+      "label": "GE",
+      "id": 8809
+    },
+    {
+      "label": "GF",
+      "id": 15015
+    },
+    {
+      "label": "GG",
+      "id": 30389
+    },
+    {
+      "label": "GH",
+      "id": 32701
+    },
+    {
+      "label": "GI",
+      "id": 17508
+    },
+    {
+      "label": "GL",
+      "id": 9179
+    },
+    {
+      "label": "GM",
+      "id": 24464
+    },
+    {
+      "label": "GN",
+      "id": 36875
+    },
+    {
+      "label": "GO",
+      "id": 10677
+    },
+    {
+      "label": "GP",
+      "id": 23172
+    },
+    {
+      "label": "GR",
+      "id": 11124
+    },
+    {
+      "label": "GS",
+      "id": 15683
+    },
+    {
+      "label": "GT",
+      "id": 22618
+    },
+    {
+      "label": "GU",
+      "id": 26943
+    },
+    {
+      "label": "GV",
+      "id": 60572
+    },
+    {
+      "label": "GW",
+      "id": 59141
+    },
+    {
+      "label": "GX",
+      "id": 161184
+    },
+    {
+      "label": "GY",
+      "id": 34144
+    },
+    {
+      "label": "HA",
+      "id": 14983
+    },
+    {
+      "label": "HB",
+      "id": 61026
+    },
+    {
+      "label": "HC",
+      "id": 24084
+    },
+    {
+      "label": "HD",
+      "id": 14563
+    },
+    {
+      "label": "HE",
+      "id": 2808
+    },
+    {
+      "label": "HF",
+      "id": 37030
+    },
+    {
+      "label": "HG",
+      "id": 98100
+    },
+    {
+      "label": "HH",
+      "id": 40325
+    },
+    {
+      "label": "HI",
+      "id": 26722
+    },
+    {
+      "label": "HK",
+      "id": 31581
+    },
+    {
+      "label": "HL",
+      "id": 17287
+    },
+    {
+      "label": "HM",
+      "id": 42025
+    },
+    {
+      "label": "HN",
+      "id": 74035
+    },
+    {
+      "label": "HO",
+      "id": 10858
+    },
+    {
+      "label": "HP",
+      "id": 18835
+    },
+    {
+      "label": "HQ",
+      "id": 98264
+    },
+    {
+      "label": "HR",
+      "id": 17372
+    },
+    {
+      "label": "HS",
+      "id": 11767
+    },
+    {
+      "label": "HT",
+      "id": 4080
+    },
+    {
+      "label": "HU",
+      "id": 80858
+    },
+    {
+      "label": "HV",
+      "id": 80657
+    },
+    {
+      "label": "HW",
+      "id": 47281
+    },
+    {
+      "label": "HX",
+      "id": 186240
+    },
+    {
+      "label": "HY",
+      "id": 32207
+    },
+    {
+      "label": "HZ",
+      "id": 158347
+    },
+    {
+      "label": "IA",
+      "id": 5299
+    },
+    {
+      "label": "IB",
+      "id": 7692
+    },
+    {
+      "label": "IC",
+      "id": 2011
+    },
+    {
+      "label": "ID",
+      "id": 1735
+    },
+    {
+      "label": "IE",
+      "id": 7742
+    },
+    {
+      "label": "IF",
+      "id": 6354
+    },
+    {
+      "label": "IG",
+      "id": 2996
+    },
+    {
+      "label": "IH",
+      "id": 83145
+    },
+    {
+      "label": "II",
+      "id": 4490
+    },
+    {
+      "label": "IJ",
+      "id": 107007
+    },
+    {
+      "label": "IK",
+      "id": 19994
+    },
+    {
+      "label": "IL",
+      "id": 3334
+    },
+    {
+      "label": "IM",
+      "id": 2783
+    },
+    {
+      "label": "IN",
+      "id": 1204
+    },
+    {
+      "label": "IO",
+      "id": 6462
+    },
+    {
+      "label": "IP",
+      "id": 4012
+    },
+    {
+      "label": "IQ",
+      "id": 79463
+    },
+    {
+      "label": "IR",
+      "id": 3359
+    },
+    {
+      "label": "IS",
+      "id": 2249
+    },
+    {
+      "label": "IT",
+      "id": 1768
+    },
+    {
+      "label": "IU",
+      "id": 87317
+    },
+    {
+      "label": "IV",
+      "id": 3767
+    },
+    {
+      "label": "IW",
+      "id": 99543
+    },
+    {
+      "label": "IX",
+      "id": 13399
+    },
+    {
+      "label": "IZ",
+      "id": 14527
+    },
+    {
+      "label": "JA",
+      "id": 32698
+    },
+    {
+      "label": "JB",
+      "id": 85752
+    },
+    {
+      "label": "JC",
+      "id": 70923
+    },
+    {
+      "label": "JD",
+      "id": 49651
+    },
+    {
+      "label": "JE",
+      "id": 40264
+    },
+    {
+      "label": "JI",
+      "id": 70243
+    },
+    {
+      "label": "JJ",
+      "id": 80166
+    },
+    {
+      "label": "JK",
+      "id": 29351
+    },
+    {
+      "label": "JM",
+      "id": 67480
+    },
+    {
+      "label": "JO",
+      "id": 27651
+    },
+    {
+      "label": "JP",
+      "id": 25086
+    },
+    {
+      "label": "JR",
+      "id": 85371
+    },
+    {
+      "label": "JS",
+      "id": 21083
+    },
+    {
+      "label": "JT",
+      "id": 87300
+    },
+    {
+      "label": "JU",
+      "id": 74158
+    }
+  ],
+  "counts": {
+    "cases": 301,
+    "status": {
+      "200": 282,
+      "422": 17,
+      "404": 2
+    }
+  },
+  "files": {
+    "noul.jsonl": {
+      "cases": 32,
+      "sha256": "0dc0187f2f558b07f4b2ea592efe6a118aea7888921e3037e07bb335ad8ec7c0"
+    },
+    "choice.jsonl": {
+      "cases": 39,
+      "sha256": "dcb4f96b1a0e60f5b04324eb300002895c4fb822956cea9583612c137357a1dd"
+    },
+    "choice_many.jsonl": {
+      "cases": 16,
+      "sha256": "02507396d3b25ae5fd088c7ae22e5c8ec3953ab3485c3f019cf1e1cce9388e2b"
+    },
+    "score.jsonl": {
+      "cases": 17,
+      "sha256": "155a51e76d9461c15f53ccb7ca753fd18516f916eaa08397071d63f1603837b7"
+    },
+    "mixed.jsonl": {
+      "cases": 53,
+      "sha256": "62f0fb23cd87cf8fe99b9c631ac8eb8e159cf3f0558dee3abaedb182480b3596"
+    },
+    "medium.jsonl": {
+      "cases": 30,
+      "sha256": "8d467f6e8d83f52e72a587e8d4f014ba15fc874fff5071267b4dcc9df7798bff"
+    },
+    "states.jsonl": {
+      "cases": 20,
+      "sha256": "9305268aeac813df0d93b6a4779615e880d8fc84edde8bef1833915316e3c256"
+    },
+    "unicode.jsonl": {
+      "cases": 19,
+      "sha256": "be274ea37cce5a7324f34ecac8a8d4060e1affd3cc70e414f1ec908940ff77b3"
+    },
+    "hostile.jsonl": {
+      "cases": 6,
+      "sha256": "65e2dbe8e2a087c35eaf0837429dd8fd239b394ee9ebf6888ae59305c0bcb905"
+    },
+    "whitespace.jsonl": {
+      "cases": 17,
+      "sha256": "b5d6ef615078e45f56a2a54140936b8a6cbd6bfb8cff4364fe84c47710bd15ff"
+    },
+    "entries.jsonl": {
+      "cases": 12,
+      "sha256": "edbb10ba2a7c99427259e1145e083310b797e202ed1f2c30dc73674a9939432b"
+    },
+    "long.jsonl": {
+      "cases": 17,
+      "sha256": "9cea097bae24bff29fd376e4c0ae1cccf47d9ceb6d0d9a6823b1e827c45d61e8"
+    },
+    "limits.jsonl": {
+      "cases": 7,
+      "sha256": "d4a2b3aa5703817a7f9de908ea6a644f938408edfb4929aca6536266b32a71bb"
+    },
+    "invalid.jsonl": {
+      "cases": 13,
+      "sha256": "19ee1459e1d47efd65f7a10a5b895e91ad1ba831330d1730f84c46a853e2da01"
+    },
+    "gh_placeholder.jsonl": {
+      "cases": 3,
+      "sha256": "c7b6d0591b472cbace6c7a6977b8794265cd3611e5427c8735ab0fd84826d053"
+    }
+  }
+}

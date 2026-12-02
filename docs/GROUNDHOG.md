@@ -68,6 +68,7 @@ A first-principles estimate for GB10 at 16k-token batches is about 18–20k tok/
 ## 3. Workstreams
 
 - **R1 — reference and gates** (branch `ws/r1-groundhog-ref`):
+  - Done: docs/R1.md (findings, including a serve.patch overrides-key mismatch and the 4096-token R1 range).
   - Build a reference venv: transformers 5.17.0, OneJev + groundhog `serve.patch`, compressed-tensors decompress (W4A4 QDQ).
   - Produce goldens: per-branch probabilities and layer taps, including run-to-run and batched-vs-sequential spread.
   - Run the labeled eval set on the reference.

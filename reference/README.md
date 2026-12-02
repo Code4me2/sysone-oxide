@@ -196,3 +196,35 @@ venv/bin/python -I reference/write_manifest.py`.
 - **Tolerances loader**: `src/tolerances.rs` already parses `tests/tolerances.toml` and provides the `Stats`
   (p50/p99/max) summary; reuse it rather than writing a second loader. Its `repository_tolerances_are_consistent`
   test checks every threshold equals `factor x measured` (or its `floor_` value) to rounding.
+
+---
+
+## groundhog-1 reference (R1)
+
+The groundhog-1 reference is OneJev@81ce62f + groundhog-1's `serve.patch` (baselabs/groundhog-1@f4e4a46e) on
+transformers 5.17.0, running `Code4me2/groundhog-1-NVFP4` as **W4A4 QDQ**, text only. It lives in its own venv and
+OneJev copy, so the elephant reference above is untouched. Design, findings and gate derivation: `docs/R1.md`.
+Scripts: `reference/groundhog/`, always run with the groundhog venv and `-I`; GPU jobs through `scripts/gpu.sh`.
+
+| File | What it does |
+|---|---|
+| `setup_groundhog.sh` | Builds `sysone-ref/venv-groundhog` (a copy of the elephant venv, so the sm_121 torch 2.13.0+cu132 build is reused, then the serving stack pinned by groundhog's `constraints.txt`: transformers 5.17.0, tokenizers 0.23.3, huggingface_hub 1.33.0, ...) and `sysone-ref/OneJev-groundhog` (OneJev + groundhog `serve.patch`, verified byte for byte), installed editable. Idempotent. |
+| `groundhog/dequant.py` | Writes `sysone-ref/groundhog-1-qdq/` (51.6 GB, outside the repo): the 11,610 NVFP4 projections decompressed by compressed-tensors' `NVFP4PackedCompressor.decompress`, experts stacked in the upstream `gate_up_proj`/`down_proj` layout, `qdq.safetensors` (every projection's `input_global_scale`), `readout.json` with `"attention": "noncausal"`. Checks that re-compressing sampled weights reproduces the checkpoint's FP4 values. CPU, ~2 min. |
+| `groundhog/ghref.py` | Loads the qev `DecisionEngine` on that checkpoint and attaches the activation QDQ: compressed-tensors' `set_forward_quantized` on the dense MLP Linears, and transformers' `grouped_mm_experts_forward` with compressed-tensors' `forward_quantize` per expert slice. The four paths (`batched`, `sequential`, `per_question`, `per_question_batched`). |
+| `groundhog/render_golden.py` | Render goldens for the Gemma 4 prompt: `reference/corpus` + `groundhog/corpus_extra.jsonl` through the reference frontend (`qev_shim`), same format as above, into `tests/golden/dev/groundhog/render/`. `--check` regenerates and compares. CPU, ~15 s. |
+| `groundhog/select_sets.py` | The length-eligible corpus (`tests/golden/dev/groundhog/corpus.json`, 265 requests with branches <= 4096 tokens, 9 tap requests) and eval subset (`eval/set.json`, 256 BANKING77 + LEDGAR records). |
+| `groundhog/run.py`, `run_chunks.sh`, `run_all.sh` | Runs a set on one path in time-boxed, resumable GPU chunks (~25 min each, model load ~4.5 min), then merges. Tap requests also save hidden states (layers 0, 4, 5, 15, 28, 29 and the final norm, every prefix and suffix row, bf16) under `sysone-ref/golden/dev/groundhog/taps/<run>/`. |
+| `groundhog/gates.py` | Noise report and the `[groundhog.*]` block of `tests/tolerances.toml`, from reference runs only. Refuses to overwrite an existing block (integrity rule) without `--force`. |
+
+```sh
+bash reference/setup_groundhog.sh
+PY=/home/velvet/Desktop/sysone-ref/venv-groundhog/bin/python
+$PY -I reference/groundhog/dequant.py
+$PY -I reference/groundhog/render_golden.py && $PY -I reference/groundhog/render_golden.py --check
+$PY -I reference/groundhog/select_sets.py --check
+bash reference/groundhog/run_all.sh          # 9 runs, ~4-5 h of GPU, then gates.py (report only)
+```
+
+Committed goldens: `tests/golden/dev/groundhog/` (render goldens, set manifests, merged runs with per-branch slot
+logits and probabilities, `noise_report.json`, `eval/report.json`, and `manifest.json` with the sha256 of every
+out-of-repo part and tap file under `sysone-ref/golden/dev/groundhog/`).
