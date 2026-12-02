@@ -22,13 +22,14 @@ PATCH=$UP/serve.patch
 CONSTRAINTS=$UP/constraints.txt
 ONEJEV=81ce62f1597c91e46767d4d02d6ac2e18534fe94
 PATCH_SHA=c76a20d7367daa18575d13570505ca1a8cad1f89ab4f9dce6c901ce6b7d481ba
-CONSTRAINTS_SHA=$(sha256sum "$CONSTRAINTS" 2>/dev/null | cut -d' ' -f1 || true)
+CONSTRAINTS_SHA=177adaf310722f83f9d04e510871fb190ccec945fea2538c0ece73482651dfcd
 
 die() { echo "setup_groundhog.sh: $*" >&2; exit 1; }
 [ -f "$PATCH" ] || die "missing $PATCH (hf download baselabs/groundhog-1 serve.patch setup.sh constraints.txt --local-dir $UP)"
 [ -f "$CONSTRAINTS" ] || die "missing $CONSTRAINTS"
 [ "$(sha256sum "$PATCH" | cut -d' ' -f1)" = "$PATCH_SHA" ] || die "$PATCH is not groundhog-1@f4e4a46e's serve.patch"
-head=$(cat "$SRC/.git/HEAD")
+[ "$(sha256sum "$CONSTRAINTS" | cut -d' ' -f1)" = "$CONSTRAINTS_SHA" ] || die "$CONSTRAINTS is not groundhog-1@f4e4a46e's constraints.txt"
+head=$(git -C "$SRC" rev-parse HEAD) || die "$SRC is not a git checkout"
 [ "$head" = "$ONEJEV" ] || die "$SRC is at $head, expected $ONEJEV"
 
 # 1. The venv: a copy of the elephant reference venv (torch 2.13.0+cu132, which runs on sm_121; no other CUDA build
@@ -69,6 +70,8 @@ import compressed_tensors, torch, transformers, tokenizers, huggingface_hub
 import qev, qev.readout, qev.engine, qev.server
 assert transformers.__version__ == "5.17.0", transformers.__version__
 assert torch.__version__.startswith("2.13.0"), torch.__version__
+# the W4A4 QDQ semantics (TENSOR_GROUP dynamic scales, _dequantize) are compressed-tensors 0.20.1's
+assert compressed_tensors.__version__ == "0.20.1", compressed_tensors.__version__
 print("qev importable from", qev.__file__)
 print(f"torch {torch.__version__}, transformers {transformers.__version__}, tokenizers {tokenizers.__version__}, "
       f"huggingface_hub {huggingface_hub.__version__}, compressed-tensors {compressed_tensors.__version__}")

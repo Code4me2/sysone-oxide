@@ -293,7 +293,11 @@ def provenance(extra: dict | None = None) -> dict:
         "experts_implementation": "grouped_mm (+ per-expert activation QDQ, ghref._qdq_experts_forward)",
         "onejev": f"{ONEJEV_COMMIT} + groundhog-1 serve.patch",
         "serve_patch_sha256": sha256_file(patch) if patch.exists() else None,
-        "qdq_checkpoint": json.loads(qprov.read_text())["source_sha256"] if qprov.exists() else None,
+        # runs before 2026-12-02 recorded the NVFP4 source hashes under the key "qdq_checkpoint"; the derived
+        # QDQ shards' own hashes are in tests/golden/dev/groundhog/qdq_checkpoint.json
+        "source_checkpoint_sha256": json.loads(qprov.read_text())["source_sha256"] if qprov.exists() else None,
+        "qdq_checkpoint_provenance_sha256": sha256_file(qprov) if qprov.exists() else None,
+        "harness_sha256": {f"groundhog/{p.name}": sha256_file(p) for p in sorted(Path(__file__).parent.glob("*.py"))},
         "numerics": numerics_off(),
         **(extra or {}),
     }

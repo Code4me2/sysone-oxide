@@ -1,12 +1,15 @@
 """groundhog-1 gates from reference-only data (R1): noise report and the [groundhog.*] block of tests/tolerances.toml.
 
-    venv-groundhog/bin/python -I reference/groundhog/gates.py                     # report only
-    venv-groundhog/bin/python -I reference/groundhog/gates.py --write-tolerances  # also (re)writes the block
+    venv-groundhog/bin/python -I reference/groundhog/gates.py                     # report only (writes nothing;
+                                                                                  # checks the committed reports)
+    venv-groundhog/bin/python -I reference/groundhog/gates.py --write-tolerances  # writes the reports and the block
 
 INTEGRITY: the gates are derived only from R1 reference runs (corpus/runs/gh_*.json, eval/runs/gh_eval_*.json and
 their tap files) and are committed before any sysone groundhog output is evaluated. They are never re-derived after
 that: rerunning this with --write-tolerances is refused when the block exists, unless --force is given (which a
-reviewer must justify; it is not for adjusting gates to a candidate).
+reviewer must justify; it is not for adjusting gates to a candidate). The committed block is also pinned by its
+sha256 in src/tolerances.rs (`groundhog_gate_block_is_pinned`), so any change to it fails the test suite until the
+pin is changed in the same, reviewed commit.
 
 Reference realizations of the corpus (all the NVFP4 checkpoint as W4A4 QDQ, ghref):
   gh_batched     the served path (qev fork_mode=batched): the GOLDEN every candidate is compared with
@@ -307,8 +310,14 @@ def main() -> None:
 
     rep = {"generated": datetime.date.today().isoformat(), "golden": GOLDEN_RUN, "factor": stats.FACTOR,
            "corpus": corpus_report(), "hidden": hidden_report(), "eval": eval_report()}
-    REPORT.write_text(json.dumps({k: v for k, v in rep.items() if k != "eval"}, indent=1) + "\n")
-    EVAL_REPORT.write_text(json.dumps(rep["eval"], indent=1) + "\n")
+    reports = {REPORT: {k: v for k, v in rep.items() if k != "eval"}, EVAL_REPORT: rep["eval"]}
+    if not args.write_tolerances:
+        # report only: never touch tracked files; check that the committed reports reproduce (dates aside)
+        def strip(d):
+            return {k: v for k, v in d.items() if k != "generated"}
+        for path, data in reports.items():
+            same = path.exists() and strip(json.loads(path.read_text())) == strip(json.loads(json.dumps(data)))
+            print(f"{path.relative_to(ghref.REPO)}: {'reproduced' if same else 'DIFFERS from the recomputation'}")
     c = rep["corpus"]
     for name, p in c["pairs"].items():
         print(f"{name:32s} dp p50 {p['dp_option']['p50']:.2e} p99 {p['dp_option']['p99']:.4f} max "
@@ -326,6 +335,8 @@ def main() -> None:
         text = TOLERANCES.read_text()
         if BEGIN in text and not args.force:
             raise SystemExit("the [groundhog] block exists; gates are fixed (INTEGRITY in this file's docstring)")
+        for path, data in reports.items():
+            path.write_text(json.dumps(data, indent=1) + "\n")
         TOLERANCES.write_text(tolerances.replace_block(text, BEGIN, END, render_block(rep, stats.FACTOR)))
         print(f"wrote the [groundhog] block of {TOLERANCES}")
 
