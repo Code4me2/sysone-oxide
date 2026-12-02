@@ -92,7 +92,8 @@ A first-principles estimate for GB10 at 16k-token batches is about 18–20k tok/
 - **G1 — MoE speed:** routing, gather + per-expert quantize, grouped NVFP4 GEMMs with fixed tiling (batch-invariant),
   and a deterministic combine.
   - Done: docs/G1.md. Device-side grouped MoE and CUDA graphs: 6.3k tok/s at 16k in the default numerics
-    (bit-identical to G0, every gate passes; +42.5 GiB for cached bf16 expert weights) and 8.6k in the fp4 mode
-    (awaits B1's bf16-anchored gates).
+    (bit-identical to G0, every gate passes; +42.5 GiB for cached bf16 expert weights) and 8.6k in the fp4 mode.
+    After the B1 merge the fp4 mode passes `[groundhog_bf16]` plus R1's e2e, card, top-1, batch-invariance and
+    eval gates, so it is accepted under the policy (docs/G1.md, "Evaluation after B1").
 - **G2 — attention speed:** sliding-window segment attention and the norm/RoPE fusions.
 - **Later:** vision, and checking long contexts.
