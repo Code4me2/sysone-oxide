@@ -43,6 +43,7 @@ hardware, not an automatically current support matrix or a new optimized-qev com
 | [C1](C1.md), [S2](S2.md) | NVFP4 cuBLASLt down projection, gated norm and residual epilogue |
 | [GROUNDHOG](GROUNDHOG.md), [G0](G0.md) | groundhog-1 (Gemma 4 MoE) plan; the correctness-first Gemma 4 engine |
 | [R1](R1.md) | groundhog-1 W4A4 QDQ reference, goldens, reference noise and the `[groundhog.*]` gates |
+| [G1](G1.md) | groundhog-1 speed: grouped MoE without host sync, CUDA graphs, time budget |
 
 ### Historical operational collaboration material
 
