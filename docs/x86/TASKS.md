@@ -61,7 +61,7 @@ Acceptance:
   fail to load or run on sm_120, report the error text from sysone (not the log file) and stop there: the artifact
   is rebuilt on the GB10 side.
 - PR table per card: GDN mixer ms per layer at the four bench_gdn shapes, tile vs simt and the speed-up, like the
-  table in docs/G1.md "Results"; seg_attn TFLOP/s at 1k/4k/16k; NVFP4 vs bf16 GEMM rates at the MLP shapes;
+  table in docs/G1-gdn.md "Results"; seg_attn TFLOP/s at 1k/4k/16k; NVFP4 vs bf16 GEMM rates at the MLP shapes;
   tile_gemm_probe bf16/NVFP4 rates.
 - One paragraph: what is bandwidth-bound vs compute-bound on these cards compared to GB10 (G1.md, PHASE2A.md).
 

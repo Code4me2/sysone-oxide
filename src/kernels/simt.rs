@@ -1,4 +1,4 @@
-//! Loader and launcher for the cuda-oxide SIMT kernels in `kernels-simt/` (DESIGN.md §6.4, docs/G1.md).
+//! Loader and launcher for the cuda-oxide SIMT kernels in `kernels-simt/` (DESIGN.md §6.4, docs/G1-gdn.md).
 //!
 //! The kernels are compiled by `kernels-simt/build.sh <arch>` (toolchain 1.99.1 + cargo-oxide) into a checked-in
 //! PTX artifact with a hash manifest; `build.rs` embeds every artifact whose manifest matches the current kernel

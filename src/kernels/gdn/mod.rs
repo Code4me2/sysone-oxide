@@ -84,7 +84,7 @@ pub const STATE_ELEMS: usize = NUM_V_HEADS * HEAD_DIM * HEAD_DIM;
 
 /// Which implementation runs the chunked delta rule (the conv, gate and norm kernels are cuTile in both).
 ///
-/// `Simt` is the cuda-oxide path (`simt.rs`, docs/G1.md): tensor-core `mma.sync` with split-bf16 operands,
+/// `Simt` is the cuda-oxide path (`simt.rs`, docs/G1-gdn.md): tensor-core `mma.sync` with split-bf16 operands,
 /// recomputing the WY operands inside the scan instead of storing them. `Tile` is the cuTile path, kept as the
 /// fallback and as the test reference.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

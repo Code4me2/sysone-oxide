@@ -110,7 +110,7 @@ struct Args {
     shapes: Vec<String>,
     #[arg(long, default_value_t = 10)]
     iters: usize,
-    /// Delta-rule implementation: `tile` (cuTile) or `simt` (cuda-oxide, docs/G1.md). For `simt` the precision,
+    /// Delta-rule implementation: `tile` (cuTile) or `simt` (cuda-oxide, docs/G1-gdn.md). For `simt` the precision,
     /// block and warp options, `--w3a` and `--f32-qk` do not apply, and the `wy` column times the slot guard (the WY
     /// operands are recomputed inside the scan).
     #[arg(long, default_value = "tile")]

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the cuda-oxide GDN kernels to PTX and refresh the checked-in artifact (docs/G1.md, "Build").
+# Build the cuda-oxide GDN kernels to PTX and refresh the checked-in artifact (docs/G1-gdn.md, "Build").
 #
 #   kernels-simt/build.sh [ARCH]      # ARCH defaults to sm_121 (GB10); e.g. sm_120, sm_100a
 #   kernels-simt/build.sh check       # build + run the mma fragment probe (needs the GPU: run under scripts/gpu.sh)

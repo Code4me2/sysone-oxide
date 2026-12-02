@@ -546,7 +546,7 @@ fn kernels_match_f64_references(backend: GdnBackend) {
         // `torch_chunk_gated_delta_rule` (GPU, TF32 off) vs the f64 recurrence on these inputs, per prefix
         // (`reference/gdn_envelope.py` on the GDN_DUMP_DIR dump of this test; max abs error / state rms). The gate is
         // twice the batch's worst envelope (prefix 4: 1.13e-4), i.e. 2.2e-4 x rms on every prefix; the ratio to
-        // transformers' error on the same prefix is printed as well (docs/G1.md, "Accuracy").
+        // transformers' error on the same prefix is printed as well (docs/G1-gdn.md, "Accuracy").
         const TRANSFORMERS_STATE_ENVELOPE: [f64; 6] = [6.20e-6, 6.53e-6, 2.91e-5, 4.99e-6, 1.128e-4, 1.55e-5];
         const STATE_TOL: f64 = 2.2e-4;
         assert_eq!(states.len(), TRANSFORMERS_STATE_ENVELOPE.len(), "tree batch changed: re-measure the envelope");

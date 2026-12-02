@@ -36,7 +36,7 @@ hardware, not an automatically current support matrix or a new optimized-qev com
 | Reports | Subject |
 |---|---|
 | [Phase 0](PHASE0.md), [Phase 1](PHASE1.md), [Phase 2a](PHASE2A.md) | Initial probes, frontend/server implementation, engine gates and follow-up analyses |
-| [G1](G1.md), [E2](E2.md) | SIMT GatedDeltaNet kernels and engine integration on GB10 |
+| [G1](G1-gdn.md), [E2](E2.md) | SIMT GatedDeltaNet kernels and engine integration on GB10 |
 | [N1](N1.md) | NVFP4 engine and checkpoint profiles; not the public BF16 qev comparison |
 | [L1](L1.md) | Pinned GEMMs, batch invariance and last-layer trimming |
 | [Profiling](PROFILE.md), [F1](F1.md) | GB10 profiling, fused NVFP4 gate/up and kernel tuning |

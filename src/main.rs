@@ -79,7 +79,7 @@ struct Args {
     #[arg(long, default_value_t = 256)]
     max_prefixes: usize,
     /// GPU engines: implementation of the GatedDeltaNet delta rule: `tile` (cuTile), `simt` (cuda-oxide SIMT
-    /// kernels, docs/G1.md; needs a kernel artifact for the GPU's architecture, else the load fails), or `auto`
+    /// kernels, docs/G1-gdn.md; needs a kernel artifact for the GPU's architecture, else the load fails), or `auto`
     /// (the architecture's validated default, see docs/E2.md). The choice is logged at startup and reported in
     /// `/metrics` (`sysone_engine_info`).
     #[arg(long, default_value = "auto", value_parser = ["auto", "tile", "simt"])]

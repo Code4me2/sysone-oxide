@@ -1,4 +1,4 @@
-//! Host side of the cuda-oxide SIMT GDN kernels (`kernels-simt/src/main.rs`, docs/G1.md).
+//! Host side of the cuda-oxide SIMT GDN kernels (`kernels-simt/src/main.rs`, docs/G1-gdn.md).
 //!
 //! Same operands and scratch layout as the cuTile path (`super`), so the two backends are interchangeable per
 //! launch and can be compared stage by stage. The argument lists below must match the `#[kernel]` signatures.

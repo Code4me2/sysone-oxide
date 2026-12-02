@@ -1,4 +1,4 @@
-//! Embeds the checked-in cuda-oxide PTX of `kernels-simt/` (docs/G1.md, "Build").
+//! Embeds the checked-in cuda-oxide PTX of `kernels-simt/` (docs/G1-gdn.md, "Build").
 //!
 //! The SIMT kernels build with a different toolchain (1.99.1 + cargo-oxide) than sysone (1.98.0), so sysone does not
 //! compile them. `kernels-simt/build.sh <arch>` writes `kernels-simt/artifacts/gdn_simt.<arch>.ptx` and a manifest

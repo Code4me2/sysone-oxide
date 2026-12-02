@@ -3,7 +3,7 @@
 This document explains how the code is put together: what each module does, how one request moves through the
 system, what the main types and data layouts mean, which library runs each GPU op, and how correctness is checked.
 It describes the code as it is. For *why* it is built this way, read [DESIGN.md](DESIGN.md); for measured numbers,
-read the phase reports ([PHASE0.md](PHASE0.md), [PHASE1.md](PHASE1.md), [PHASE2A.md](PHASE2A.md), [G1.md](G1.md), [E2.md](E2.md),
+read the phase reports ([PHASE0.md](PHASE0.md), [PHASE1.md](PHASE1.md), [PHASE2A.md](PHASE2A.md), [G1.md](G1-gdn.md), [E2.md](E2.md),
 [N1.md](N1.md), [BULK.md](BULK.md), [L1.md](L1.md), [F1.md](F1.md), [S2.md](S2.md)).
 
 Code references name files, types and functions (`src/engine/gpu.rs`, `GpuEngine::step`). Line numbers are avoided
@@ -51,7 +51,7 @@ cuBLAS (through `cudarc`) for the bf16 GEMMs.
 | `allowed_token_mass` (`?debug=1`) | Computed by `MockEngine` only. `GpuEngine` does not override `DecisionEngine::run_with_mass`, so the field is absent with the GPU engine. |
 | Prefix cache across requests (DESIGN §8), images, `head` readout | Not implemented. |
 | Bulk tagging (B1) | `sysone bulk` (`src/bulk/`, docs/BULK.md): JSONL jobs in, results keyed by id out, through the server's own `prepare`/`finish`; window packing to full buckets; one worker process per GPU from one queue; resumable. |
-| GDN on cuda-oxide SIMT kernels (G1, E2) | Implemented (`kernels-simt/`, `src/kernels/gdn/simt.rs`, docs/G1.md) and wired into the engine (E2, docs/E2.md): `--gdn-backend auto\|tile\|simt`, `EngineOptions::gdn_backend`. Default on sm_121 (`auto`), where every engine gate and the eval gate pass with it; cuTile on every other architecture until validated there. |
+| GDN on cuda-oxide SIMT kernels (G1, E2) | Implemented (`kernels-simt/`, `src/kernels/gdn/simt.rs`, docs/G1-gdn.md) and wired into the engine (E2, docs/E2.md): `--gdn-backend auto\|tile\|simt`, `EngineOptions::gdn_backend`. Default on sm_121 (`auto`), where every engine gate and the eval gate pass with it; cuTile on every other architecture until validated there. |
 | Gemma 4 family (G0) | groundhog-1 (`Code4me2/groundhog-1-NVFP4`, Gemma 4 26B-A4B MoE, text-only) on the same server and bulk paths, selected by `config.json` `model_type: gemma4` (`engine::config::checkpoint_profile`, `engine::gpu::load_gpu_engine`): `src/engine/gemma4/` (config, weights, forward, kernels incl. a host-synchronized MoE, engine, CPU reference) and `src/kernels/gemma4/`. Eager steps only (no CUDA graphs). [G0.md](G0.md). |
 
 ## 2. Request lifecycle
@@ -771,7 +771,7 @@ control.
 | dev / authoritative goldens | Goldens generated on this GB10 vs on the x86 reference box (DESIGN §9.1). |
 | GB10 | The DGX Spark GPU (sm_121, unified memory) sysone is developed on. |
 | cuTile / Tile IR | The tile-based GPU programming model of cuda-rust's `cutile` crate; kernels are JIT-compiled through `tileiras`. |
-| cuda-oxide / SIMT | cuda-rust's thread-level (SIMT) kernel compiler; builds the SIMT GDN delta rule (G1, `kernels-simt/`, docs/G1.md). |
+| cuda-oxide / SIMT | cuda-rust's thread-level (SIMT) kernel compiler; builds the SIMT GDN delta rule (G1, `kernels-simt/`, docs/G1-gdn.md). |
 
 ## 10. Open questions
 

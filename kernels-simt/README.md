@@ -1,7 +1,7 @@
 # kernels-simt: cuda-oxide GDN kernels
 
 SIMT (warp-level, `mma.sync`) kernels for the GatedDeltaNet mixer, written in Rust with cuda-oxide
-(`../../cuda-rust/cuda-oxide`). sysone loads them as PTX at run time; see docs/G1.md for the design and numbers.
+(`../../cuda-rust/cuda-oxide`). sysone loads them as PTX at run time; see docs/G1-gdn.md for the design and numbers.
 
 - `src/main.rs`: the `#[kernel]` functions (device code only).
 - `build.sh [ARCH]`: `cargo oxide build --arch ARCH` (default `sm_121`), then copies the PTX to
@@ -13,7 +13,7 @@ SIMT (warp-level, `mma.sync`) kernels for the GatedDeltaNet mixer, written in Ru
   and the PTX; otherwise selecting the SIMT backend fails at run time with the rebuild command. At run time
   `src/kernels/simt.rs` picks the artifact built for the device's exact architecture (`sm_<major><minor>`, with or
   without the `a` suffix); there is no fallback to another architecture's PTX.
-  - `gdn_simt.sm_121`: GB10, validated (docs/G1.md).
+  - `gdn_simt.sm_121`: GB10, validated (docs/G1-gdn.md).
   - `gdn_simt.sm_120`: RTX 5090 / RTX PRO 6000 (x86). Built on GB10 from the same sources; the PTX differs from
     sm_121's only in `.target sm_120` and `.version 8.7` (8.8 for sm_121). ptxas for sm_120 reports
     the same registers, spills and shared memory as sm_121: scan 255 registers / 296 B spills / 47,120 B smem, tinv

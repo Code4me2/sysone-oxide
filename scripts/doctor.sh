@@ -36,7 +36,7 @@ gpus=$(nvidia-smi --query-gpu=index,name,compute_cap --format=csv,noheader 2>/de
 while IFS=, read -r i name cc; do
     [ -n "$i" ] || continue
     cc="${cc// /}"; arch="sm_${cc/./}"
-    # The SIMT GDN backend needs a PTX artifact built for exactly this architecture (docs/G1.md).
+    # The SIMT GDN backend needs a PTX artifact built for exactly this architecture (docs/G1-gdn.md).
     if [ -f "$here/kernels-simt/artifacts/gdn_simt.$arch.ptx" ] || [ -f "$here/kernels-simt/artifacts/gdn_simt.${arch}a.ptx" ]; then
         simt_note="SIMT artifact $arch present"
     else simt_note="no SIMT artifact for $arch (GdnBackend::Simt unavailable; kernels-simt/build.sh $arch)"; fi

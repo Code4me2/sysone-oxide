@@ -13,7 +13,7 @@ where throughput gets measured and tuned on discrete Blackwell GPUs.
 
 What sysone does and how its code is organised: [docs/ARCHITECTURE.md](../ARCHITECTURE.md) (start with §1-§3 and
 §6-§7). Why it is built this way: [docs/DESIGN.md](../DESIGN.md). Platform differences GB10 vs x86:
-[docs/PLATFORM.md](../PLATFORM.md). Latest numbers on GB10: [docs/PHASE2A.md](../PHASE2A.md), [docs/G1.md](../G1.md).
+[docs/PLATFORM.md](../PLATFORM.md). Latest numbers on GB10: [docs/PHASE2A.md](../PHASE2A.md), [docs/G1-gdn.md](../G1.md).
 
 You work alone on this machine and talk to the GB10 side **only through GitHub** (§6). Nobody on the GB10 side can
 see this machine, and they must never see more of it than the results you deliberately publish.

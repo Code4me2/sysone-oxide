@@ -15,7 +15,7 @@
 //! values instead of scratch fields, so the scratch holds only what the scan kernels read implicitly.
 //!
 //! The chunked delta rule runs on one of two backends ([`GdnBackend`], fixed per engine): the cuTile kernels
-//! (`gdn_prep` + `gdn_chunk_scan`) or the cuda-oxide SIMT kernels (`gdn::simt::{gates, chunk_scan}`, docs/G1.md).
+//! (`gdn_prep` + `gdn_chunk_scan`) or the cuda-oxide SIMT kernels (`gdn::simt::{gates, chunk_scan}`, docs/G1-gdn.md).
 //! The conv and the gated norm are cuTile in both. Profile marks name the SIMT launches (`gdn.simt_*`).
 
 use crate::contract::DecisionBatch;
