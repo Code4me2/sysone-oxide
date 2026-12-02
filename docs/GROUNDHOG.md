@@ -1,0 +1,85 @@
+# groundhog-1 in sysone: design and plan
+
+Status: plan approved 2026-12-02 (text-only v1, NVFP4 reference only). Workstreams R1 and G0 are under way.
+
+## 1. Model
+
+`Code4me2/groundhog-1-NVFP4` (private), quantized from `baselabs/groundhog-1` @ `f4e4a46e`. The base is Gemma 4
+26B-A4B, a multimodal MoE decision model. It uses the same request API and `slot_lm` readout as elephant-1.
+
+- Local copy: `~/Desktop/hf_models/groundhog-1-nvfp4`. The weights must never go in the repo.
+- Upstream reference: OneJev @ `81ce62f` + groundhog's `serve.patch`, pinned to transformers 5.17.0.
+  - Fetch the patch from `baselabs/groundhog-1`.
+  - The patch serves the model text-only through `Gemma4ForConditionalGeneration` with SDPA and `grouped_mm` experts.
+
+### Text decoder (`config.json` `text_config`)
+
+| | sliding layers (25) | full layers (5: 5, 11, 17, 23, 29) |
+|---|---|---|
+| mask | causal, window 1024 | block-bidirectional (prefix block, suffix block), same as elephant |
+| q heads × head_dim | 16 × 256 | 16 × 512 |
+| kv heads | 8, separate k/v projections | 2, `attention_k_eq_v`: v = the k projection, no `v_proj` |
+| RoPE | default, θ 1e4, full head | `proportional`, θ 1e6, `partial_rotary_factor` 0.25 |
+
+The rest of the decoder:
+- **Hidden size and vocabulary:** hidden 2816, vocab 262144, tied embeddings.
+- **Embedding scale:** embeddings are multiplied by sqrt(hidden).
+- **Logit softcap:** final logits are softcapped, 30·tanh(x/30), before the slot softmax.
+- **Norms:** RMSNorm is `x * w`, not `x * (1+w)`, and computes in fp32.
+- **Per-head norms:** q_norm and k_norm have weights; v_norm has none.
+- **Attention scale:** the scale is 1.0.
+- **Layer flow:**
+  - `h = x + post_attn_norm(attn(input_norm(x)))`
+  - `m = post_ff_norm_1(mlp(pre_ff_norm(h))) + post_ff_norm_2(experts(pre_ff_norm_2(h), route(h)))`
+  - `out = (h + post_ff_norm(m)) * layer_scalar`
+- **Router:**
+  - Input: `rmsnorm_noscale(h) * scale * hidden^-0.5`.
+  - Scores: `proj`, then a softmax in fp32.
+  - Selection: top-8 of the 128 experts; the top-8 weights are renormalized to sum to 1.
+  - Final weights: multiplied by `per_expert_scale[idx]`.
+- **Activation:** dense MLP (2112) and experts (704) both use `gelu_pytorch_tanh(gate) * up`.
+
+### Quantization (compressed-tensors `nvfp4-pack-quantized`, W4A4)
+
+Only the dense MLP and the expert projections are NVFP4: 30 × (3 + 128 × 3) = 11,610 projections. Each one carries
+its own `weight_global_scale` and `input_global_scale`. Everything else is bf16 and stays bf16. We never change which
+weights are quantized.
+
+Per-expert input scales mean each expert quantizes its own copy of the routed activations. Whether gate and up share
+an input scale must be checked in the data; do not assume it.
+
+### Not in v1
+
+- The vision tower and the image-aware sliding mask.
+- Inputs beyond the length the reference validated. The README notes 93–624-token branches; contexts longer than
+  that are untested.
+
+## 2. Throughput targets
+
+Estimated active compute is about 3.1 G multiply-adds per token:
+- bf16 attention projections: about 36%;
+- the FP4 dense MLP: about 17%;
+- the FP4 experts: about 46%.
+
+A first-principles estimate for GB10 at 16k-token batches is about 18–20k tok/s. Published numbers for comparison:
+- GB10, base model in NVFP4, SGLang or vLLM: about 4.4k tok/s for one stream and about 7k tok/s across 4 streams.
+- B200, bf16, vLLM PR #69478 (8k prompts): about 111k tok/s.
+
+## 3. Workstreams
+
+- **R1 — reference and gates** (branch `ws/r1-groundhog-ref`):
+  - Build a reference venv: transformers 5.17.0, OneJev + groundhog `serve.patch`, compressed-tensors decompress (W4A4 QDQ).
+  - Produce goldens: per-branch probabilities and layer taps, including run-to-run and batched-vs-sequential spread.
+  - Run the labeled eval set on the reference.
+  - Fix and commit the gates in `tolerances` before any sysone groundhog output exists.
+- **G0 — correct engine** (branch `ws/g0-gemma4-engine`):
+  - Add a Gemma 4 model family selected by `model_type`:
+    - config, weights and CPU reference;
+    - frontend template and tokenizer;
+    - the GPU forward with correctness-first kernels: sliding window, both head dims, MoE.
+  - Elephant must stay bit-identical.
+  - Then evaluate against R1's committed gates.
+- **G1 — MoE speed:** routing, gather + per-expert quantize, grouped NVFP4 GEMMs with fixed tiling (batch-invariant),
+  and a deterministic combine.
+- **G2 — attention speed:** sliding-window segment attention and the norm/RoPE fusions.
+- **Later:** vision, and checking long contexts.
