@@ -75,3 +75,64 @@ fn every_gemma4_kernel_compiles_for_sm121() {
     }
     assert!(failed.is_empty(), "{failed:?}");
 }
+
+/// G1's grouped MoE kernels (`sysone::kernels::gemma4::moe`) at groundhog-1's shapes (128 experts, top-8, H 2816,
+/// I 704, grouped tiles of 128 rows) and the tiny test model's (16 experts, top-4).
+#[test]
+fn every_moe_kernel_compiles_for_sm121() {
+    use sysone::kernels::gemma4::moe::moe_kernels;
+    let m: AstFn = moe_kernels::__module_ast_self;
+    let m2: &[i32] = &[-1, 1];
+    let v1: &[i32] = &[1];
+    let cases: Vec<(&str, &str, Vec<usize>, Vec<(&str, &[i32])>)> = vec![
+        ("fill_i32", "g4_fill_i32", vec![1024], vec![("out", v1)]),
+        ("rank", "g4_moe_rank", vec![1024], vec![("rank", v1), ("idx", v1), ("counts", v1), ("header", v1)]),
+        ("offsets", "g4_moe_offsets", vec![128, 128],
+         vec![("off", v1), ("cnt", v1), ("ntiles", v1), ("tile_expert", v1), ("counts", v1)]),
+        ("offsets tiny", "g4_moe_offsets", vec![16, 128],
+         vec![("off", v1), ("cnt", v1), ("ntiles", v1), ("tile_expert", v1), ("counts", v1)]),
+        ("scatter", "g4_moe_scatter", vec![1024],
+         vec![("inv", v1), ("perm", v1), ("idx", v1), ("rank", v1), ("off", v1), ("header", v1)]),
+        ("gather_quant", "g4_moe_gather_quant", vec![4096, 2048, 256, 128],
+         vec![("q", m2), ("s", m2), ("x", m2), ("perm", v1), ("tile_expert", v1), ("off", v1), ("cnt", v1), ("igs", v1)]),
+        ("gemm_fp4 gate/up", "g4_moe_gemm_fp4", vec![128, 64, 128, 64, 8],
+         vec![("z", m2), ("x", m2), ("w", m2), ("x_scales", m2), ("w_scales", m2), ("tile_expert", v1), ("ntiles", v1),
+              ("alpha_lo", v1), ("alpha_hi", v1)]),
+        ("gemm_fp4 down", "g4_moe_gemm_fp4", vec![128, 128, 64, 32, 4],
+         vec![("z", m2), ("x", m2), ("w", m2), ("x_scales", m2), ("w_scales", m2), ("tile_expert", v1), ("ntiles", v1),
+              ("alpha_lo", v1), ("alpha_hi", v1)]),
+        ("gemm_bf16 gather", "g4_moe_gemm_bf16", vec![128, 128, 64, 1],
+         vec![("z", m2), ("x", m2), ("w", m2), ("perm", v1), ("off", v1), ("cnt", v1), ("tile_expert", v1), ("ntiles", v1)]),
+        ("gemm_bf16 grouped", "g4_moe_gemm_bf16", vec![128, 128, 64, 0],
+         vec![("z", m2), ("x", m2), ("w", m2), ("perm", v1), ("off", v1), ("cnt", v1), ("tile_expert", v1), ("ntiles", v1)]),
+        ("gather_q", "g4_moe_gather_q", vec![2048, 256, 128],
+         vec![("q", m2), ("s", m2), ("tq", m2), ("ts", m2), ("perm", v1), ("tile_expert", v1), ("off", v1), ("cnt", v1)]),
+        ("gemm_qdq gate/up", "g4_moe_gemm_qdq", vec![128, 64, 128, 64, 8],
+         vec![("z", m2), ("x", m2), ("w", m2), ("x_scales", m2), ("w_scales", m2), ("tile_expert", v1), ("ntiles", v1),
+              ("x_gs", v1), ("w_gs_lo", v1), ("w_gs_hi", v1)]),
+        ("gemm_qdq down", "g4_moe_gemm_qdq", vec![128, 128, 64, 32, 4],
+         vec![("z", m2), ("x", m2), ("w", m2), ("x_scales", m2), ("w_scales", m2), ("tile_expert", v1), ("ntiles", v1),
+              ("x_gs", v1), ("w_gs_lo", v1), ("w_gs_hi", v1)]),
+        ("gelu_quant", "g4_moe_gelu_quant", vec![16, 64, 32, 4, 128, 0],
+         vec![("q", m2), ("s", m2), ("dq", m2), ("gu", m2), ("tile_expert", v1), ("igs", v1)]),
+        ("gelu_quant dq", "g4_moe_gelu_quant", vec![16, 64, 32, 4, 128, 1],
+         vec![("q", m2), ("s", m2), ("dq", m2), ("gu", m2), ("tile_expert", v1), ("igs", v1)]),
+        ("quant_rows", "g4_quant_rows", vec![16, 256, 128, 16, 0], vec![("q", m2), ("s", m2), ("dq", m2), ("x", m2)]),
+        ("quant_rows dq", "g4_quant_rows", vec![16, 256, 128, 16, 1], vec![("q", m2), ("s", m2), ("dq", m2), ("x", m2)]),
+        ("gather_bf16", "g4_moe_gather_bf16", vec![4096, 128],
+         vec![("out", m2), ("x", m2), ("perm", v1), ("tile_expert", v1), ("off", v1), ("cnt", v1)]),
+        ("gelu_quant_rows", "g4_gelu_quant_rows", vec![16, 64, 32, 4], vec![("q", m2), ("s", m2), ("gu", m2)]),
+        ("combine", "g4_moe_combine", vec![4096, 8], vec![("out", m2), ("y", m2), ("inv", v1), ("w", v1), ("header", v1)]),
+    ];
+    let mut failed = Vec::new();
+    for (name, f, g, st) in cases {
+        match compile(m, "moe_kernels", f, &g, &st) {
+            Ok(()) => println!("{name}: ok"),
+            Err(e) => {
+                println!("{name}: FAILED: {e}");
+                failed.push(name);
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+}

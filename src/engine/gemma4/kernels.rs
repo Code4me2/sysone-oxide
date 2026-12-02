@@ -25,6 +25,7 @@ use crate::contract::DecisionBatch;
 use crate::engine::gemm::{Blas, GemmMode};
 use crate::engine::gemma4::config::{G4LayerType, Gemma4Config};
 use crate::engine::gemma4::ops::G4Op;
+use crate::engine::gemma4::weights::Gemma4Weights;
 use crate::engine::graph::tensor::{DevTensor, GraphDType};
 use crate::engine::graph::{Bucket, GraphOp, Kernels, LayerWeight, Launch, TensorRef, WeightRef};
 use crate::engine::weights::Linear;
@@ -185,6 +186,226 @@ impl Nvfp4Numerics {
     }
 }
 
+/// Which MoE implementation runs (`SYSONE_G4_MOE`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoePath {
+    /// G1: device-side routing and grouped GEMMs ([`gk::moe`]); no host synchronization (the default).
+    Grouped,
+    /// G0: routing copied to the host, one GEMM per expert (eager only; kept for comparison).
+    Host,
+}
+
+impl MoePath {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Grouped => "grouped",
+            Self::Host => "host",
+        }
+    }
+
+    /// `$SYSONE_G4_MOE` (`grouped` or `host`), default `grouped`.
+    pub fn from_env() -> Result<Self> {
+        match std::env::var("SYSONE_G4_MOE").as_deref() {
+            Err(_) | Ok("") | Ok("grouped") => Ok(Self::Grouped),
+            Ok("host") => Ok(Self::Host),
+            Ok(other) => bail!("SYSONE_G4_MOE={other:?}: expected grouped or host"),
+        }
+    }
+}
+
+/// With the QDQ numerics, whether the grouped MoE caches the experts' dequantized bf16 weights
+/// (`SYSONE_G4_MOE_WEIGHTS=bf16`, the default: ≈ 45.7 GB more device memory for groundhog-1, bf16 GEMMs) or
+/// dequantizes them inside the GEMM (`fp4`: no extra memory, slower).
+pub fn moe_bf16_cache(numerics: Nvfp4Numerics) -> Result<bool> {
+    let cache = match std::env::var("SYSONE_G4_MOE_WEIGHTS").as_deref() {
+        Err(_) | Ok("") | Ok("bf16") => true,
+        Ok("fp4") => false,
+        Ok(other) => bail!("SYSONE_G4_MOE_WEIGHTS={other:?}: expected bf16 or fp4"),
+    };
+    Ok(cache && numerics == Nvfp4Numerics::Qdq)
+}
+
+/// Per-layer `[E]` scale arrays of the grouped MoE, in this order.
+const MOE_SCALES: usize = 8;
+const S_IGS_GU: usize = 0;
+const S_IGS_DN: usize = 1;
+const S_ALPHA_LO: usize = 2;
+const S_ALPHA_HI: usize = 3;
+const S_ALPHA_DN: usize = 4;
+const S_WGS_LO: usize = 5;
+const S_WGS_HI: usize = 6;
+const S_WGS_DN: usize = 7;
+
+/// Device state of the grouped MoE ([`gk::moe::run_moe`]): scratch for the largest bucket and every layer's
+/// per-expert scales.
+struct GroupedMoe {
+    shape: gk::moe::MoeShape,
+    counts: DevTensor,
+    rank: DevTensor,
+    inv: DevTensor,
+    off: DevTensor,
+    cnt: DevTensor,
+    ntiles: DevTensor,
+    tile_expert: DevTensor,
+    perm: DevTensor,
+    tq: DevTensor,
+    ts: DevTensor,
+    /// Per layer: the gate/up input scale when every expert shares it.
+    shared_igs: Vec<Option<f32>>,
+    xq: DevTensor,
+    xs: DevTensor,
+    gu: DevTensor,
+    aq: DevTensor,
+    as_: DevTensor,
+    y: DevTensor,
+    /// `[layers · MOE_SCALES · E]` f32.
+    scales: DevTensor,
+    /// QDQ numerics with cached weights (`SYSONE_G4_MOE_WEIGHTS=bf16`, the default for `qdq`): per layer every
+    /// expert's dequantized `[gate; up]` `[E·2I, H]` and `down` `[E·H, I]` (bf16, compressed-tensors' `_dequantize`),
+    /// and the QDQ activation scratch `[T, H]`, `[rows, I]`.
+    bf16_weights: Vec<(DevTensor, DevTensor)>,
+    tdq: Option<DevTensor>,
+    adq: Option<DevTensor>,
+}
+
+impl GroupedMoe {
+    fn shape(cfg: &Gemma4Config) -> Result<gk::moe::MoeShape> {
+        let t = &cfg.text_config;
+        gk::moe::MoeShape::new(t.num_experts, t.top_k_experts, t.hidden_size, t.moe_intermediate_size)
+    }
+
+    /// Device bytes of the scratch for `tokens` tokens and, with `bf16`, of the cached weights of `layers` layers.
+    fn bytes_for(sh: &gk::moe::MoeShape, tokens: usize, bf16: bool, layers: usize) -> usize {
+        let rows = sh.rows(tokens);
+        let (h, i, e) = (sh.hidden, sh.inter, sh.experts);
+        let cache = if bf16 { layers * e * 3 * h * i * 2 + tokens * h * 2 + rows * i * 2 } else { 0 };
+        4 * (3 * e + 16 + rows / sh.bm + rows + 2 * tokens * sh.top_k) + tokens * (h / 2 + h / 16)
+            + rows * (h / 2 + h / 16 + 2 * 2 * i + i / 2 + i / 16 + 2 * h) + cache
+    }
+
+    fn new(stream: &Arc<Stream>, cfg: &Gemma4Config, w: &Gemma4Weights, tokens: usize, bf16: bool) -> Result<Self> {
+        let mut sh = Self::shape(cfg)?;
+        let t = &cfg.text_config;
+        let (e, h, i, k) = (t.num_experts, t.hidden_size, t.moe_intermediate_size, t.top_k_experts);
+        let rows = sh.rows(tokens.max(1));
+        let i32z = |n: usize| DevTensor::zeros(stream, GraphDType::I32, &[n]);
+        let mut sv = Vec::with_capacity(w.layers.len() * MOE_SCALES * e);
+        let mut shared = Vec::with_capacity(w.layers.len());
+        for (li, l) in w.layers.iter().enumerate() {
+            let m = &l.moe;
+            ensure!(m.experts.len() == e, "layer {li}: {} experts, config says {e}", m.experts.len());
+            let mut a = vec![vec![0f32; e]; MOE_SCALES];
+            for (x, ex) in m.experts.iter().enumerate() {
+                let wgs = |lin: &Linear| -> Result<Vec<f32>> {
+                    let Linear::Nvfp4 { parts, .. } = lin else { bail!("layer {li} expert {x}: not NVFP4") };
+                    parts.iter().map(|p| p.w_gs.context("NVFP4 part without weight_global_scale")).collect()
+                };
+                let (gu, dn) = (wgs(&ex.gate_up)?, wgs(&ex.down)?);
+                ensure!(gu.len() == 2 && ex.gate_up.out_features() == 2 * i && dn.len() == 1,
+                        "layer {li} expert {x}: gate/up parts {} ({} rows), down parts {}", gu.len(),
+                        ex.gate_up.out_features(), dn.len());
+                let alpha = |igs: f32, wgs: f32| (1.0f64 / (igs as f64 * wgs as f64)) as f32;
+                let (ig, id) = (m.gate_up_igs[x], m.down_igs[x]);
+                a[S_IGS_GU][x] = ig;
+                a[S_IGS_DN][x] = id;
+                a[S_ALPHA_LO][x] = alpha(ig, gu[0]);
+                a[S_ALPHA_HI][x] = alpha(ig, gu[1]);
+                a[S_ALPHA_DN][x] = alpha(id, dn[0]);
+                a[S_WGS_LO][x] = gu[0];
+                a[S_WGS_HI][x] = gu[1];
+                a[S_WGS_DN][x] = dn[0];
+            }
+            let ig0 = m.gate_up_igs[0];
+            shared.push(m.gate_up_igs.iter().all(|v| v.to_bits() == ig0.to_bits()).then_some(ig0));
+            sv.extend(a.into_iter().flatten());
+        }
+        // One epilogue scale per expert when gate and up share every expert's (groundhog-1: they do).
+        let shared_gu = (0..w.layers.len()).all(|l| {
+            let o = l * MOE_SCALES * e;
+            (0..e).all(|x| sv[o + S_ALPHA_LO * e + x].to_bits() == sv[o + S_ALPHA_HI * e + x].to_bits())
+        });
+        if shared_gu {
+            sh = sh.shared_gate_up_scale();
+        }
+        let scales = DevTensor::alloc(stream.context(), GraphDType::F32, &[sv.len()])?;
+        scales.copy_from_host(stream, &sv.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>())?;
+        Ok(GroupedMoe {
+            counts: i32z(e)?,
+            rank: i32z(tokens.max(1) * k)?,
+            inv: i32z(tokens.max(1) * k)?,
+            off: i32z(e)?,
+            cnt: i32z(e)?,
+            ntiles: i32z(16)?,
+            tile_expert: i32z(rows / sh.bm)?,
+            perm: i32z(rows)?,
+            tq: DevTensor::zeros(stream, GraphDType::U8, &[tokens.max(1), h / 2])?,
+            ts: DevTensor::zeros(stream, GraphDType::F8E4M3, &[tokens.max(1), h / 16])?,
+            shared_igs: shared,
+            xq: DevTensor::zeros(stream, GraphDType::U8, &[rows, h / 2])?,
+            xs: DevTensor::zeros(stream, GraphDType::F8E4M3, &[rows, h / 16])?,
+            gu: DevTensor::zeros(stream, GraphDType::BF16, &[rows, 2 * i])?,
+            aq: DevTensor::zeros(stream, GraphDType::U8, &[rows, i / 2])?,
+            as_: DevTensor::zeros(stream, GraphDType::F8E4M3, &[rows, i / 16])?,
+            y: DevTensor::zeros(stream, GraphDType::BF16, &[rows, h])?,
+            scales,
+            shape: sh,
+            bf16_weights: if bf16 { Self::dequant_weights(stream, w, e, h, i)? } else { Vec::new() },
+            tdq: if bf16 { Some(DevTensor::zeros(stream, GraphDType::BF16, &[tokens.max(1), h])?) } else { None },
+            adq: if bf16 { Some(DevTensor::zeros(stream, GraphDType::BF16, &[rows, i])?) } else { None },
+        })
+    }
+
+    /// Every layer's expert weights dequantized to bf16 (`gk::dequant_nvfp4`: compressed-tensors' `_dequantize`,
+    /// per part with its own `weight_global_scale`).
+    fn dequant_weights(stream: &Arc<Stream>, w: &Gemma4Weights, e: usize, h: usize, i: usize)
+        -> Result<Vec<(DevTensor, DevTensor)>> {
+        let mut out = Vec::with_capacity(w.layers.len());
+        for (li, l) in w.layers.iter().enumerate() {
+            let gu = DevTensor::alloc(stream.context(), GraphDType::BF16, &[e * 2 * i, h])
+                .with_context(|| format!("layer {li}: bf16 expert gate/up cache"))?;
+            let dn = DevTensor::alloc(stream.context(), GraphDType::BF16, &[e * h, i])
+                .with_context(|| format!("layer {li}: bf16 expert down cache"))?;
+            for (x, ex) in l.moe.experts.iter().enumerate() {
+                for (lin, dst) in [(&ex.gate_up, gu.rows_view(x * 2 * i, 2 * i)?), (&ex.down, dn.rows_view(x * h, h)?)] {
+                    let Linear::Nvfp4 { packed, scales, parts, .. } = lin else { bail!("layer {li}: expert not NVFP4") };
+                    let mut r0 = 0;
+                    for p in parts {
+                        let wgs = p.w_gs.context("NVFP4 part without weight_global_scale")?;
+                        unsafe {
+                            let o = dst.rows_view(r0, p.rows)?.tile::<bf16>()?;
+                            let (pt, st) = (packed.rows_view(r0, p.rows)?.tile::<f4e2m1fnx2>()?,
+                                            scales.rows_view(r0, p.rows)?.tile::<f8e4m3fn>()?);
+                            gk::dequant_nvfp4(&o, &pt, &st, wgs, p.rows)?
+                                .sync_on(stream)
+                                .map_err(|e| anyhow!("dequantizing layer {li} expert {x}: {e:?}"))?;
+                        }
+                        r0 += p.rows;
+                    }
+                }
+            }
+            out.push((gu, dn));
+        }
+        Ok(out)
+    }
+
+    fn bytes(&self) -> usize {
+        [&self.counts, &self.rank, &self.inv, &self.off, &self.cnt, &self.ntiles, &self.tile_expert, &self.perm,
+         &self.tq, &self.ts, &self.xq, &self.xs, &self.gu, &self.aq, &self.as_, &self.y, &self.scales]
+            .iter()
+            .map(|t| t.bytes())
+            .sum::<usize>()
+            + self.bf16_weights.iter().map(|(a, b)| a.bytes() + b.bytes()).sum::<usize>()
+            + self.tdq.as_ref().map_or(0, |t| t.bytes())
+            + self.adq.as_ref().map_or(0, |t| t.bytes())
+    }
+
+    fn scale(&self, layer: usize, which: usize) -> Result<DevTensor> {
+        let e = self.shape.experts;
+        DevTensor::new(self.scales.buf().clone(), self.scales.offset() + 4 * (layer * MOE_SCALES + which) * e,
+                       GraphDType::F32, vec![e])
+    }
+}
+
 /// Scratch of the QDQ GEMMs: the dequantized activation rows and weight of one call.
 struct QdqScratch {
     x: DevTensor,
@@ -204,11 +425,11 @@ pub struct G4Kernels {
     inv_freq_full: DevTensor,
     /// Stand-in for an unread weight / scale argument.
     dummy_bf16: DevTensor,
-    dummy_f32: DevTensor,
     buckets: HashMap<Bucket, BucketState>,
     sliding_tiles: G4AttnTiles,
     full_tiles: G4AttnTiles,
     moe: Mutex<MoeScratch>,
+    grouped: Option<GroupedMoe>,
     /// Real (unpadded) tokens of the staged batch: the rows the MoE routes.
     real_tokens: AtomicUsize,
     sms: usize,
@@ -219,8 +440,16 @@ unsafe impl Send for G4Kernels {}
 unsafe impl Sync for G4Kernels {}
 
 impl G4Kernels {
-    pub fn new(stream: &Arc<Stream>, cfg: &Gemma4Config, max_tokens: usize, numerics: Nvfp4Numerics) -> Result<Self> {
+    pub fn new(stream: &Arc<Stream>, cfg: &Gemma4Config, weights: &Gemma4Weights, max_tokens: usize,
+               numerics: Nvfp4Numerics, path: MoePath) -> Result<Self> {
         let t = &cfg.text_config;
+        let sms = stream.context().multiprocessor_count()? as usize;
+        let (grouped, host_tokens) = match path {
+            MoePath::Grouped => {
+                (Some(GroupedMoe::new(stream, cfg, weights, max_tokens, moe_bf16_cache(numerics)?)?), 0)
+            }
+            MoePath::Host => (None, max_tokens),
+        };
         let qdq = match numerics {
             Nvfp4Numerics::Fp4 => None,
             Nvfp4Numerics::Qdq => {
@@ -246,13 +475,13 @@ impl G4Kernels {
             inv_freq_sliding: up_f32(cfg.inv_freq(G4LayerType::SlidingAttention))?,
             inv_freq_full: up_f32(cfg.inv_freq(G4LayerType::FullAttention))?,
             dummy_bf16: DevTensor::zeros(stream, GraphDType::BF16, &[16])?,
-            dummy_f32: DevTensor::zeros(stream, GraphDType::F32, &[16])?,
             buckets: HashMap::new(),
             sliding_tiles: G4AttnTiles::for_head_dim(sg.head_dim, sg.heads / sg.kv_heads),
             full_tiles: G4AttnTiles::for_head_dim(fg.head_dim, fg.heads / fg.kv_heads),
-            moe: Mutex::new(MoeScratch::new(stream, max_tokens * t.top_k_experts, t.hidden_size, t.moe_intermediate_size)?),
+            moe: Mutex::new(MoeScratch::new(stream, host_tokens * t.top_k_experts, t.hidden_size, t.moe_intermediate_size)?),
+            grouped,
             real_tokens: AtomicUsize::new(0),
-            sms: stream.context().multiprocessor_count()? as usize,
+            sms,
             cfg: cfg.clone(),
             qdq,
         })
@@ -270,19 +499,30 @@ impl G4Kernels {
     }
 
     /// Device bytes of the MoE scratch for an engine whose largest bucket has `max_tokens` tokens.
-    pub fn scratch_bytes_for(cfg: &Gemma4Config, max_tokens: usize, numerics: Nvfp4Numerics) -> usize {
+    pub fn scratch_bytes_for(cfg: &Gemma4Config, max_tokens: usize, numerics: Nvfp4Numerics, path: MoePath)
+        -> Result<usize> {
         let t = &cfg.text_config;
         let (kmax, wmax) = Self::qdq_dims(cfg);
         let qdq = match numerics {
             Nvfp4Numerics::Qdq => 2 * (max_tokens.max(1) * kmax + wmax),
             Nvfp4Numerics::Fp4 => 0,
         };
-        MoeScratch::bytes_for(max_tokens * t.top_k_experts, t.hidden_size, t.moe_intermediate_size) + qdq
+        let moe = match path {
+            MoePath::Host => MoeScratch::bytes_for(max_tokens * t.top_k_experts, t.hidden_size, t.moe_intermediate_size),
+            MoePath::Grouped => GroupedMoe::bytes_for(&GroupedMoe::shape(cfg)?, max_tokens, moe_bf16_cache(numerics)?,
+                                                      t.num_hidden_layers)
+                + t.num_hidden_layers * MOE_SCALES * t.num_experts * 4,
+        };
+        Ok(moe + qdq)
+    }
+
+    pub fn moe_path(&self) -> MoePath {
+        if self.grouped.is_some() { MoePath::Grouped } else { MoePath::Host }
     }
 
     pub fn scratch_bytes(&self) -> usize {
         let qdq = self.qdq.as_ref().and_then(|q| q.scratch.lock().ok().map(|s| s.x.bytes() + s.w.bytes())).unwrap_or(0);
-        self.moe.lock().map(|m| m.bytes()).unwrap_or(0) + qdq
+        self.moe.lock().map(|m| m.bytes()).unwrap_or(0) + qdq + self.grouped.as_ref().map_or(0, |g| g.bytes())
     }
 
     /// Allocate `b`'s work lists (idempotent).
@@ -302,9 +542,11 @@ impl G4Kernels {
 
     /// Rewrite `b`'s attention work lists for `batch` (previous step complete).
     pub fn update(&mut self, b: Bucket, batch: &DecisionBatch, stream: &Arc<Stream>) -> Result<()> {
-        let rows = batch.num_tokens() * self.cfg.text_config.top_k_experts;
-        let cap = self.moe.lock().map_err(|_| anyhow!("MoE scratch poisoned"))?.rows;
-        ensure!(rows <= cap, "{} tokens route {rows} rows; the MoE scratch holds {cap}", batch.num_tokens());
+        if self.grouped.is_none() {
+            let rows = batch.num_tokens() * self.cfg.text_config.top_k_experts;
+            let cap = self.moe.lock().map_err(|_| anyhow!("MoE scratch poisoned"))?.rows;
+            ensure!(rows <= cap, "{} tokens route {rows} rows; the MoE scratch holds {cap}", batch.num_tokens());
+        }
         let window = self.cfg.text_config.sliding_window;
         let full_mask = self.full_mask();
         let (sbm, fbm) = (self.sliding_tiles.bm, self.full_tiles.bm);
@@ -379,8 +621,112 @@ impl G4Kernels {
         }
     }
 
+    /// The grouped MoE ([`gk::moe::run_moe`]) of `layer`: routes the real tokens (`header[0]`) without a host
+    /// synchronization.
+    #[allow(clippy::too_many_arguments)]
+    fn moe_grouped(&self, g: &GroupedMoe, cx: &Launch, layer: usize, x: &DevTensor, idx: &DevTensor, w: &DevTensor,
+                   out: &DevTensor) -> Result<()> {
+        let tc = &self.cfg.text_config;
+        let (k, e) = (tc.top_k_experts, tc.num_experts);
+        let mw = cx.weights.moe(layer)?;
+        ensure!(mw.experts.len() == e, "layer {layer}: {} experts loaded, config says {e}", mw.experts.len());
+        let t = x.rows();
+        ensure!(idx.is_contiguous() && w.is_contiguous() && idx.cols() == k && idx.rows() == t && w.rows() == t,
+                "routing {idx:?} {w:?} for {t} rows");
+        ensure!(x.is_contiguous() && out.is_contiguous() && out.rows() == t, "moe x {x:?} out {out:?}");
+        // The experts of a layer live in two buffers (`weights::load_experts`): expert 0's views start them.
+        let (Linear::Nvfp4 { packed: gp, scales: gs, .. }, Linear::Nvfp4 { packed: dp, scales: ds, .. }) =
+            (&mw.experts[0].gate_up, &mw.experts[0].down) else { bail!("layer {layer}: experts are not NVFP4") };
+        let (h, i) = (tc.hidden_size, tc.moe_intermediate_size);
+        let all = |v: &DevTensor, rows: usize, cols: usize, dt: GraphDType| -> Result<DevTensor> {
+            ensure!(v.row_stride == cols && v.cols() == cols, "expert weight view {v:?}");
+            DevTensor::new(v.buf().clone(), v.offset(), dt, vec![rows, cols])
+        };
+        let gp = all(gp, e * 2 * i, h / 2, GraphDType::U8)?;
+        let gs = all(gs, e * 2 * i, h / 16, GraphDType::F8E4M3)?;
+        let dp = all(dp, e * h, i / 2, GraphDType::U8)?;
+        let ds = all(ds, e * h, i / 16, GraphDType::F8E4M3)?;
+        ensure!(gp.buf().bytes() >= gp.offset() + gp.bytes() && dp.buf().bytes() >= dp.offset() + dp.bytes(),
+                "layer {layer}: expert buffers smaller than {e} experts");
+        let header = as_i32(&cx.meta.header, 8)?;
+        let sc = |which| g.scale(layer, which);
+        let (s_ig, s_id) = (sc(S_IGS_GU)?, sc(S_IGS_DN)?);
+        let (s_lo, s_hi, s_dn) = match self.numerics() {
+            Nvfp4Numerics::Fp4 => (sc(S_ALPHA_LO)?, sc(S_ALPHA_HI)?, sc(S_ALPHA_DN)?),
+            Nvfp4Numerics::Qdq => (sc(S_WGS_LO)?, sc(S_WGS_HI)?, sc(S_WGS_DN)?),
+        };
+        let cached = g.bf16_weights.get(layer);
+        ensure!(cached.is_some() || g.bf16_weights.is_empty(), "layer {layer}: no cached bf16 expert weights");
+        unsafe {
+            let (xt, it, wt, ht, ot) = (x.tile::<bf16>()?, idx.reshape(&[t * k])?.tile::<i32>()?,
+                                        w.reshape(&[t * k])?.tile::<f32>()?, header.tile::<i32>()?, out.tile::<bf16>()?);
+            let (gpt, gst, dpt, dst) = (gp.tile::<f4e2m1fnx2>()?, gs.tile::<f8e4m3fn>()?, dp.tile::<f4e2m1fnx2>()?,
+                                        ds.tile::<f8e4m3fn>()?);
+            let (igt, idt, lot, hit, dnt) = (s_ig.tile::<f32>()?, s_id.tile::<f32>()?, s_lo.tile::<f32>()?,
+                                             s_hi.tile::<f32>()?, s_dn.tile::<f32>()?);
+            let cached_t = match cached {
+                Some((cg, cd)) => Some((cg.tile::<bf16>()?, cd.tile::<bf16>()?)),
+                None => None,
+            };
+            let tdq = match &g.tdq {
+                Some(d) => Some(d.rows_view(0, t)?.tile::<bf16>()?),
+                None => None,
+            };
+            let adq = match &g.adq {
+                Some(d) => Some(d.tile::<bf16>()?),
+                None => None,
+            };
+            let ex = gk::moe::MoeExperts {
+                gu_packed: &gpt,
+                gu_scales: &gst,
+                dn_packed: &dpt,
+                dn_scales: &dst,
+                igs_gu: &igt,
+                igs_dn: &idt,
+                shared_igs_gu: g.shared_igs[layer],
+                gemm: match (self.numerics(), &cached_t) {
+                    (Nvfp4Numerics::Fp4, _) => gk::moe::MoeNumerics::Fp4 { gu_lo: &lot, gu_hi: &hit, dn: &dnt },
+                    (Nvfp4Numerics::Qdq, Some((cg, cd))) => gk::moe::MoeNumerics::Bf16 { gu: cg, dn: cd },
+                    (Nvfp4Numerics::Qdq, None) => gk::moe::MoeNumerics::Qdq { gu_lo: &lot, gu_hi: &hit, dn: &dnt },
+                },
+            };
+            let rk = t * k;
+            let v1 = |d: &DevTensor, n: usize| d.reshape(&[d.numel()]).and_then(|v| v.rows_view(0, n));
+            let (counts, rank, inv) = (g.counts.tile::<i32>()?, v1(&g.rank, rk)?.tile::<i32>()?, v1(&g.inv, rk)?.tile::<i32>()?);
+            let (off, cnt, ntiles) = (g.off.tile::<i32>()?, g.cnt.tile::<i32>()?, g.ntiles.tile::<i32>()?);
+            let (te, perm) = (g.tile_expert.tile::<i32>()?, g.perm.tile::<i32>()?);
+            let (tq, ts) = (g.tq.rows_view(0, t)?.tile::<f4e2m1fnx2>()?, g.ts.rows_view(0, t)?.tile::<f8e4m3fn>()?);
+            let (xq, xs, gu) = (g.xq.tile::<f4e2m1fnx2>()?, g.xs.tile::<f8e4m3fn>()?, g.gu.tile::<bf16>()?);
+            let (aq, as_, y) = (g.aq.tile::<f4e2m1fnx2>()?, g.as_.tile::<f8e4m3fn>()?, g.y.tile::<bf16>()?);
+            let scr = gk::moe::MoeScratchTiles {
+                tq: &tq,
+                ts: &ts,
+                counts: &counts,
+                rank: &rank,
+                inv: &inv,
+                off: &off,
+                cnt: &cnt,
+                ntiles: &ntiles,
+                tile_expert: &te,
+                perm: &perm,
+                xq: &xq,
+                xs: &xs,
+                gu: &gu,
+                aq: &aq,
+                as_: &as_,
+                y: &y,
+                tdq: tdq.as_ref(),
+                adq: adq.as_ref(),
+            };
+            gk::moe::run_moe(cx.exec, &g.shape, &xt, &it, &wt, &ht, &ot, &ex, &scr, &|l| cx.mark(l))
+        }
+    }
+
     fn moe(&self, cx: &Launch, layer: usize, x: &DevTensor, idx: &DevTensor, w: &DevTensor, out: &DevTensor)
         -> Result<()> {
+        if let Some(g) = &self.grouped {
+            return self.moe_grouped(g, cx, layer, x, idx, w, out);
+        }
         let tc = &self.cfg.text_config;
         let (k, e) = (tc.top_k_experts, tc.num_experts);
         let mw = cx.weights.moe(layer)?;
@@ -530,10 +876,10 @@ impl Kernels for G4Kernels {
             G4Op::GeluMulNvfp4 { gu, w, q, s } => unsafe {
                 let igs = Self::a_gs(cx, w)?;
                 let (qt, st) = (v(q)?.tile::<f4e2m1fnx2>()?, v(s)?.tile::<f8e4m3fn>()?);
-                let (g, d) = (v(gu)?.tile::<bf16>()?, self.dummy_f32.tile::<f32>()?);
-                gk::gelu_mul_nvfp4(&qt, &st, &g, &d, false, igs, g.shape()[0] as usize)?
+                let g = v(gu)?.tile::<bf16>()?;
+                gk::moe::gelu_quant_rows(&qt, &st, &g, igs, g.shape()[0] as usize)?
                     .execute(cx.exec)
-                    .map_err(launch_err("g4_gelu_mul_nvfp4"))?;
+                    .map_err(launch_err("g4_gelu_quant_rows"))?;
             },
             G4Op::HeadNormRope { layer, x, heads, head_dim, norm, rope, out } => {
                 let xv = value(x)?;

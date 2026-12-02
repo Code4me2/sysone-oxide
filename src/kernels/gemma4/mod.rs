@@ -23,6 +23,8 @@
 //! power of two; loads past `N` read zeros (the partition views pad with zero) and stores past `N` are clipped, so
 //! the padding never changes a statistic (sums of squares and maxima see zeros, means divide by `N`).
 
+pub mod moe;
+
 use crate::contract::Segment;
 use anyhow::{Result, ensure};
 use cuda_async::device_buffer::DevicePointer;

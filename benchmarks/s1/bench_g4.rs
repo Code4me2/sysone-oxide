@@ -1,7 +1,7 @@
 //! Gemma 4 (groundhog-1) forward benchmark (G0): packed steps of synthetic requests planned by the real frontend
 //! (each request: a ~`state-words` JSON state and 3 questions, as `bench_forward`) at several T, timed as eager steps
-//! (the G0 engine never captures CUDA graphs), a per-op profile, and memory use (weights, arena, MoE scratch, device
-//! memory in use after the runs).
+//! and (when the engine captures CUDA graphs: the grouped MoE, G1) as graph replays, a per-op profile (eager, CUDA
+//! events), and memory use (weights, arena, MoE scratch, device memory in use after the runs).
 //!
 //!     scripts/gpu.sh ./target/release/bench_g4 --tokens 1024,4096,16384
 //!
@@ -107,16 +107,29 @@ fn main() -> Result<()> {
         let mut runs = Vec::new();
         for _ in 0..a.iters {
             let t0 = Instant::now();
-            e.step(&b, bucket)?;
+            e.step_with(&b, bucket, true)?;
             runs.push(t0.elapsed().as_secs_f64() * 1e3);
         }
         let m = median(runs.clone());
-        println!("\nT={t} (bucket {}, {n_req} requests, {} branches): eager step median {m:.1} ms (min {:.1}), first step \
-                  {first:.1} s; {:.0} packed tok/s, {:.1} requests/s",
+        let mut graph_runs = Vec::new();
+        if e.graphs_enabled() {
+            for _ in 0..a.iters {
+                let t0 = Instant::now();
+                e.step(&b, bucket)?;
+                ensure!(e.last.replayed, "bucket {bucket:?} was not replayed");
+                graph_runs.push(t0.elapsed().as_secs_f64() * 1e3);
+            }
+        }
+        let gm = if graph_runs.is_empty() { f64::NAN } else { median(graph_runs.clone()) };
+        let best = if gm.is_nan() { m } else { gm };
+        println!("\nT={t} (bucket {}, {n_req} requests, {} branches): eager step median {m:.1} ms (min {:.1}), graph replay \
+                  median {gm:.1} ms, first step {first:.1} s; {:.0} packed tok/s, {:.1} requests/s",
                  bucket.tokens, b.num_branches(), runs.iter().cloned().fold(f64::INFINITY, f64::min),
-                 t as f64 / m * 1e3, n_req as f64 / m * 1e3);
+                 t as f64 / best * 1e3, n_req as f64 / best * 1e3);
         let mut rec = serde_json::json!({"tokens": t, "bucket": bucket.tokens, "requests": n_req,
-                                         "branches": b.num_branches(), "eager_ms_median": m, "eager_ms": runs});
+                                         "branches": b.num_branches(), "eager_ms_median": m, "eager_ms": runs,
+                                         "graph_ms_median": if gm.is_nan() { serde_json::Value::Null } else { serde_json::json!(gm) },
+                                         "graph_ms": graph_runs, "tok_s": t as f64 / best * 1e3});
         if !a.no_profile {
             let (ops, total_ms) = e.profile(&b, bucket)?;
             println!("  per-op profile (CUDA events; total {total_ms:.1} ms):");
