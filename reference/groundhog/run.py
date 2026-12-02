@@ -269,6 +269,8 @@ def merge(args) -> None:
             e["taps"] = r["taps"]
         results.append(e)
     provs = [p["provenance"] for p in parts]
+    for key in ("harness_sha256", "source_checkpoint_sha256", "qdq_checkpoint_provenance_sha256"):
+        assert len({json.dumps(p.get(key), sort_keys=True) for p in provs}) == 1, f"parts differ in {key}"
     out = {"name": args.name, "set": args.set, "config": parts[0]["config"],
            "provenance": {**{k: v for k, v in provs[0].items() if k != "load_seconds"},
                           "load_seconds": [p.get("load_seconds") for p in provs], "parts": len(parts)},
