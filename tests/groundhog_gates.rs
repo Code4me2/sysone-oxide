@@ -13,7 +13,17 @@
 //!   (`<sysone-ref>/golden/dev/groundhog/taps/gh_batched/`): per row e = ||h - h_golden|| / ||h_golden||, gated on
 //!   mean and p99 per tap.
 //!
-//! The eval gate `[groundhog.eval]` runs through the HTTP server: `reference/groundhog/run_sysone.sh`.
+//! **bf16-anchored gates** `[groundhog_bf16.*]` (B1, docs/B1.md, fixed from reference-only data): e2e and card vs the
+//! bf16 golden `bf_batched` (per option |dp| mean, p99, max; |dlogit| p99, max; the top-1 disagreement rate over
+//! multi-option branches; flips above `top1_margin`) and the hidden taps vs `taps/bf_batched` (mean, p50, p99).
+//!
+//! **Which gates bind** follows the engine's NVFP4 numerics (`SYSONE_G4_FP4_GEMM`, the user's gate policy, docs/B1.md):
+//! - `qdq` (the default): every `[groundhog]` gate; the `[groundhog_bf16]` results are reported only.
+//! - `fp4` (native FP4): every `[groundhog_bf16]` gate plus `[groundhog]` e2e, card, top-1 and batch invariance;
+//!   `[groundhog.hidden.*]` is replaced by `[groundhog_bf16.hidden.*]` and reported only.
+//!
+//! The eval gates run through the HTTP server: `reference/groundhog/run_sysone.sh` (`MERGE_EXTRA=--bf16` adds
+//! `[groundhog_bf16.eval]`).
 //! `groundhog_layer_diag` (ignored, not a gate) compares sublayers with the reference's (docs/G0.md).
 //! The candidate's corpus results are written (outside the repo) to
 //! `<sysone-ref>/golden/dev/groundhog/candidates/<name>/corpus.json` in the reference runs' format.
@@ -33,7 +43,8 @@ use sysone::engine::gemma4::engine::Gemma4Engine;
 use sysone::engine::goldens::{self, SafeTensors};
 use sysone::engine::gpu::EngineOptions;
 use sysone::frontend::{Frontend, Limits, Plan, pyjson};
-use sysone::tolerances::{GroundhogGates, Stats, Tolerances};
+use sysone::engine::gemma4::kernels::Nvfp4Numerics;
+use sysone::tolerances::{GroundhogBf16Gates, GroundhogGates, Stats, Tolerances};
 
 const TAP_LAYERS: [usize; 6] = [0, 4, 5, 15, 28, 29];
 const REF_RUNS: [&str; 5] = ["gh_batched", "gh_batched_r2", "gh_sequential", "gh_perq", "gh_perq_bN"];
@@ -130,13 +141,15 @@ fn margin(p: &[f64]) -> f64 {
 struct Cmp {
     dp: Vec<f64>,
     dl: Vec<f64>,
+    /// branches with more than one option (the top-1 disagreement rate's denominator)
+    multi: usize,
     /// (id, branch, golden margin, our margin)
     flips: Vec<(String, usize, f64, f64)>,
 }
 
 /// `gates.py compare_branches(ours, gold, ids)`.
 fn compare(ours: &HashMap<String, Vec<Vec<f64>>>, gold: &Run, ids: &[&str]) -> Cmp {
-    let mut c = Cmp { dp: vec![], dl: vec![], flips: vec![] };
+    let mut c = Cmp { dp: vec![], dl: vec![], multi: 0, flips: vec![] };
     for id in ids {
         let (_, gb) = &gold[*id];
         let ob = &ours[*id];
@@ -146,6 +159,7 @@ fn compare(ours: &HashMap<String, Vec<Vec<f64>>>, gold: &Run, ids: &[&str]) -> C
             let px = goldens::softmax(x);
             c.dp.extend(px.iter().zip(gp).map(|(a, b)| (a - b).abs()));
             c.dl.extend(x.iter().zip(gl).map(|(a, b)| (a - b).abs()));
+            c.multi += (x.len() > 1) as usize;
             if x.len() > 1 && argmax(&px) != argmax(gp) {
                 c.flips.push((id.to_string(), i, margin(gp), margin(&px)));
             }
@@ -168,13 +182,17 @@ fn groundhog_gates() {
     let dir = model_dir();
     let t = Tolerances::load_default().unwrap();
     let g = GroundhogGates::load(&t).unwrap();
+    let g16 = GroundhogBf16Gates::load(&t).unwrap();
     let (_, profile) = checkpoint_profile(&dir).unwrap();
     let fe = Frontend::load(&dir, Limits { max_branch_tokens: profile.max_branch_tokens,
                                            max_request_tokens: profile.max_request_tokens })
         .unwrap();
     let reqs = load_corpus(&fe);
     let gold = load_run(&g.golden);
+    let gold16 = load_run(&g16.golden);
     let mut failed: Vec<String> = Vec::new();
+    // results of gates that do not bind in this mode (reported, never asserted)
+    let mut info_failed: Vec<String> = Vec::new();
 
     // Same prompts as the reference (token ids by sha256).
     let mut tok_mismatch = Vec::new();
@@ -196,12 +214,18 @@ fn groundhog_gates() {
     let t0 = std::time::Instant::now();
     let mut e = Gemma4Engine::load(&dir, &fe.slot_ids, opts).unwrap();
     println!("engine loaded in {:.0} s", t0.elapsed().as_secs_f64());
+    let numerics = e.numerics();
+    let native_fp4 = numerics == Nvfp4Numerics::Fp4;
+    println!("NVFP4 numerics {}: binding gates {}", numerics.name(),
+             if native_fp4 { "[groundhog_bf16] + [groundhog] e2e/card/top-1/batch invariance (R1 hidden reported only)" }
+             else { "[groundhog] (all; [groundhog_bf16] reported only)" });
 
     // ---- alone ----
     let t1 = std::time::Instant::now();
     let mut alone: HashMap<String, Vec<Vec<f64>>> = HashMap::new();
     let mut hidden: HashMap<&str, Vec<f64>> = GroundhogGates::TAPS.iter().map(|t| (*t, Vec::new())).collect();
     let mut hidden_kind: HashMap<(&str, bool), Vec<f64>> = HashMap::new();
+    let mut hidden16: HashMap<&str, Vec<f64>> = GroundhogGates::TAPS.iter().map(|t| (*t, Vec::new())).collect();
     for r in &reqs {
         let (b, first) = goldens::batch_of(&[&r.plan]).unwrap();
         let l = e.run(&b).unwrap();
@@ -210,9 +234,13 @@ fn groundhog_gates() {
         if r.taps {
             let path = ref_dir().join(format!("golden/dev/groundhog/taps/{}/{}.safetensors", g.golden, r.id));
             let st = SafeTensors::read(&path).unwrap();
+            let path16 = ref_dir().join(format!("golden/dev/groundhog/taps/{}/{}.safetensors", g16.golden, r.id));
+            let st16 = SafeTensors::read(&path16).unwrap();
             let p = r.plan.prefix_ids.len();
             let gp: Vec<u32> = st.i64("ids/prefix").unwrap().iter().map(|&x| x as u32).collect();
             assert_eq!(gp, r.plan.prefix_ids, "{}: tap prefix ids", r.id);
+            let gp16: Vec<u32> = st16.i64("ids/prefix").unwrap().iter().map(|&x| x as u32).collect();
+            assert_eq!(gp16, r.plan.prefix_ids, "{}: bf16 tap prefix ids", r.id);
             let hdim = 2816;
             for tap in GroundhogGates::TAPS {
                 let ours = e.read_tap(tap, b.num_tokens()).unwrap();
@@ -226,17 +254,22 @@ fn groundhog_gates() {
                 for (name, start, n) in segs {
                     let gv = st.bf16(&format!("{tap}/{name}")).unwrap();
                     assert_eq!(gv.len(), n * hdim, "{} {tap}/{name}: rows", r.id);
+                    let gv16 = st16.bf16(&format!("{tap}/{name}")).unwrap();
+                    assert_eq!(gv16.len(), n * hdim, "{} bf16 {tap}/{name}: rows", r.id);
                     for row in 0..n {
                         let o = &ours[(start + row) * hdim..(start + row + 1) * hdim];
-                        let gr = &gv[row * hdim..(row + 1) * hdim];
-                        let (mut num, mut den) = (0f64, 0f64);
-                        for (a, b) in o.iter().zip(gr) {
-                            num += ((*a as f64) - (*b as f64)).powi(2);
-                            den += (*b as f64).powi(2);
-                        }
-                        let rel = num.sqrt() / den.sqrt().max(1e-30);
+                        let rel_to = |gr: &[f32]| {
+                            let (mut num, mut den) = (0f64, 0f64);
+                            for (a, b) in o.iter().zip(gr) {
+                                num += ((*a as f64) - (*b as f64)).powi(2);
+                                den += (*b as f64).powi(2);
+                            }
+                            num.sqrt() / den.sqrt().max(1e-30)
+                        };
+                        let rel = rel_to(&gv[row * hdim..(row + 1) * hdim]);
                         hidden.get_mut(tap).unwrap().push(rel);
                         hidden_kind.entry((tap, name == "prefix")).or_default().push(rel);
+                        hidden16.get_mut(tap).unwrap().push(rel_to(&gv16[row * hdim..(row + 1) * hdim]));
                     }
                 }
             }
@@ -276,6 +309,23 @@ fn groundhog_gates() {
         }
     }
 
+    // ---- e2e vs the bf16 golden ([groundhog_bf16.e2e], `gates_bf16.py compare`) ----
+    for (what, ids, gate) in [("all", &ids_all, &g16.e2e), ("card", &ids_card, &g16.e2e_card)] {
+        let c = compare(&alone, &gold16, ids);
+        let (dp, dl) = (Stats::of(&c.dp).unwrap(), Stats::of(&c.dl).unwrap());
+        let disagree = c.flips.len() as f64 / c.multi as f64;
+        let margins: Vec<f64> = c.flips.iter().map(|f| f.2).collect();
+        let maxm = margins.iter().copied().fold(0.0, f64::max);
+        println!("sysone vs {} [{what}, {} requests]: dp {dp} mean={:.4e}; dlogit {dl}; top-1 flips {}/{} = {disagree:.4} \
+                  (max bf16 margin {maxm:.4})", g16.golden, ids.len(), mean(&c.dp), c.flips.len(), c.multi);
+        println!("    bf16 gate: dp_mean {} dp_p99 {} dp_max {} dlogit_p99 {} dlogit_max {} top1_disagree {} top1_margin {}",
+                 gate.dp_mean, gate.prob.dp_p99, gate.prob.dp_max, gate.prob.dlogit_p99, gate.prob.dlogit_max,
+                 gate.top1_disagree, gate.top1_margin);
+        for f in gate.failures(&dp, mean(&c.dp), &dl, disagree, &margins) {
+            (if native_fp4 { &mut failed } else { &mut info_failed }).push(format!("bf16 e2e.{what}: {f}"));
+        }
+    }
+
     // ---- hidden ----
     for tap in GroundhogGates::TAPS {
         let v = &hidden[tap];
@@ -288,7 +338,18 @@ fn groundhog_gates() {
                  suf.p50, suf.p99);
         assert_eq!(s.n, g.hidden_rows, "{tap}: rows");
         for f in g.hidden_failures(tap, v).unwrap() {
-            failed.push(format!("hidden: {f}"));
+            (if native_fp4 { &mut info_failed } else { &mut failed }).push(format!("hidden: {f}"));
+        }
+    }
+    for tap in GroundhogGates::TAPS {
+        let v = &hidden16[tap];
+        let s = Stats::of(v).unwrap();
+        let (lm, l50, l99) = g16.hidden[GroundhogGates::TAPS.iter().position(|x| *x == tap).unwrap()];
+        println!("bf16 hidden {tap:7}: rows {} mean {:.4e} (gate {lm}) p50 {:.4e} (gate {l50}) p99 {:.4e} (gate {l99}) \
+                  max {:.3e}", s.n, mean(v), s.p50, s.p99, s.max);
+        assert_eq!(s.n, g16.hidden_rows, "bf16 {tap}: rows");
+        for f in g16.hidden_failures(tap, v).unwrap() {
+            (if native_fp4 { &mut failed } else { &mut info_failed }).push(format!("bf16 hidden: {f}"));
         }
     }
 
@@ -361,8 +422,13 @@ fn groundhog_gates() {
     std::fs::write(out.join("corpus.json"), serde_json::to_vec(&run).unwrap()).unwrap();
     println!("candidate run: {}", out.join("corpus.json").display());
 
-    assert!(failed.is_empty(), "groundhog gate failures:\n  {}", failed.join("\n  "));
-    println!("all groundhog corpus gates pass");
+    if info_failed.is_empty() {
+        println!("non-binding gates in this mode: all pass");
+    } else {
+        println!("non-binding gates in this mode (reported, not asserted):\n  {}", info_failed.join("\n  "));
+    }
+    assert!(failed.is_empty(), "groundhog gate failures ({}):\n  {}", numerics.name(), failed.join("\n  "));
+    println!("all binding groundhog corpus gates pass ({})", numerics.name());
 }
 
 /// Diagnostic (not a gate): sysone's layer sublayers vs the R1 reference's, prefix rows of a few corpus requests,

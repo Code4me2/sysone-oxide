@@ -4,6 +4,8 @@
 # R1 eval subset with eval_sysone.py, stop the server; then merge and apply [groundhog.eval] (CPU).
 #   bash reference/groundhog/run_sysone.sh                 # name sysone_g0
 #   NAME=sysone_g0_x bash reference/groundhog/run_sysone.sh
+#   SYSONE_G4_FP4_GEMM=fp4 NAME=sysone_g1_fp4 MERGE_EXTRA=--bf16 bash reference/groundhog/run_sysone.sh
+#     (native-FP4 mode: also [groundhog_bf16.eval]; SYSONE_G4_* variables are recorded in build.json)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(cd "$HERE/../.." && pwd)
@@ -33,12 +35,12 @@ mkdir -p "$LOG"
 [ -x "$BIN" ] || { echo "build first: cargo build --release --bin sysone"; exit 1; }
 python3 -I - "$LOG/build.json" "$(git -C "$REPO" rev-parse HEAD)" \
   "$(git -C "$REPO" status --porcelain --untracked-files=all -- src build.rs Cargo.toml Cargo.lock | wc -l)" \
-  "$(sha256sum "$BIN" | cut -d' ' -f1)" "${SERVER_ARGS[*]}" "$MODEL" <<'PY'
+  "$(sha256sum "$BIN" | cut -d' ' -f1)" "${SERVER_ARGS[*]}" "$MODEL" "$(env | grep '^SYSONE_G4_' | sort | tr '\n' ' ' || true)" <<'PY'
 import json, sys
-out, sha, dirty, bin_sha, args, model = sys.argv[1:]
+out, sha, dirty, bin_sha, args, model, g4env = sys.argv[1:]
 json.dump({"git_sha": sha, "src_dirty_files": int(dirty), "binary_sha256": bin_sha,
            "server_args": args.replace(model, "<model>"), "model": model.rstrip("/").split("/")[-1],
-           "tier": "dev (GB10)"}, open(out, "w"), indent=1)
+           "env": g4env.split(), "tier": "dev (GB10)"}, open(out, "w"), indent=1)
 PY
 "$REPO/scripts/gpu.sh" bash "$0" __chunk 2>&1 | tee -a "$LOG/run.log" | tail -3
-python3 -I "$HERE/eval_sysone.py" --name "$NAME" --merge
+python3 -I "$HERE/eval_sysone.py" --name "$NAME" --merge ${MERGE_EXTRA:-}
