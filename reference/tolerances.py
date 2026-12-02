@@ -130,3 +130,13 @@ def keep_generated_blocks(old: str, new: str) -> str:
             out += "\n" + block
         rest = rest[end:]
     return out
+
+
+def replace_block(text: str, begin: str, end: str, block: str) -> str:
+    """`text` with its marked block `begin`..`end` (inclusive, one line each) replaced by `block`, or `block` appended
+    when there is none. Used by the generators that own a marked block (e.g. reference/groundhog/gates.py)."""
+    if begin in text:
+        head, rest = text.split(begin, 1)
+        _, tail = rest.split(end + "\n", 1)
+        return head + block + tail
+    return text.rstrip("\n") + "\n\n" + block
