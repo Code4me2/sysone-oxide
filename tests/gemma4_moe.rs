@@ -720,7 +720,7 @@ fn bench_grouped_gemms() {
     let x_rows_bf = up_bf(&vec![0.25; rows * h], &[rows, h]);
     let a_bf = up_bf(&vec![0.5; rows * i], &[rows, i]);
     let y_bf = zeros::<bf16>(&[rows, h]);
-    for (bm, bn, bk) in [(128usize, 64usize, 128usize), (128, 128, 128), (128, 128, 64), (64, 128, 128), (64, 64, 128)] {
+    for (bm, bn, bk) in [(128usize, 128usize, 128usize), (128, 256, 128), (128, 128, 256), (256, 128, 128)] {
         if (2 * i) % bn != 0 || h % bk != 0 { continue; }
         let tl = MoeGemmTiles { bm, bn, bk };
         if bm != sh.bm { continue; }
@@ -730,10 +730,11 @@ fn bench_grouped_gemms() {
         });
     }
     time("gather_q", 0.0, &|| {
-        moe::moe_gather_q(&scr.xq, &scr.xs, &scr.tq, &scr.ts, &scr.perm, &scr.tile_expert, &scr.off, &scr.cnt, sh.bm)
+        moe::moe_gather_q(&scr.xq, &scr.xs, &scr.tq, &scr.ts, &scr.perm, &scr.tile_expert, &scr.off, &scr.cnt, &scr.ntiles,
+                          sh.bm)
             .unwrap().sync_on(&s).unwrap();
     });
-    for (bm, bn, bk) in [(128usize, 128usize, 64usize), (128, 64, 64), (64, 128, 64), (64, 64, 64)] {
+    for (bm, bn, bk) in [(128usize, 128usize, 64usize), (128, 256, 64), (256, 128, 64), (128, 128, 32)] {
         if bm != sh.bm {
             continue;
         }

@@ -38,6 +38,8 @@ use super::np2;
 pub const ROUTE_CHUNK: usize = 1024;
 /// Tiles per iteration of the tile → expert map.
 pub const TILE_CHUNK: usize = 128;
+/// Tile blocks of the per-row MoE kernels (gathers, GELU·mul + quantize): persistent loops over the live rows.
+pub const ROW_GRID: usize = 2048;
 
 #[cutile::module]
 pub mod moe_kernels {
@@ -284,10 +286,14 @@ pub mod moe_kernels {
         tile_expert: &Tensor<i32, { [-1] }>,
         off: &Tensor<i32, { [-1] }>,
         cnt: &Tensor<i32, { [-1] }>,
+            ntiles: &Tensor<i32, { [-1] }>,
+        num_blocks: i32,
     ) {
-        let pid: (i32, i32, i32) = get_tile_block_id();
-        let r: i32 = pid.0;
         let tep: Partition<i32, { [1] }> = tile_expert.partition(const_shape![1]);
+        let ntp: Partition<i32, { [1] }> = ntiles.partition(const_shape![1]);
+        let total: i32 = scalar_i32(&ntp, 0i32) * BM;
+        let mut r: i32 = get_tile_block_id().0;
+        while r < total {
         let e: i32 = scalar_i32(&tep, r / BM);
         if e >= 0i32 {
             let offp: Partition<i32, { [1] }> = off.partition(const_shape![1]);
@@ -300,6 +306,8 @@ pub mod moe_kernels {
                 let mut po = unsafe { out.partition_full_mut(const_shape![1, NP]) };
                 po.store(tx, [r, 0i32]);
             }
+        }
+        r = r + num_blocks;
         }
     }
 
@@ -315,10 +323,14 @@ pub mod moe_kernels {
         off: &Tensor<i32, { [-1] }>,
         cnt: &Tensor<i32, { [-1] }>,
         igs: &Tensor<f32, { [-1] }>,
+            ntiles: &Tensor<i32, { [-1] }>,
+        num_blocks: i32,
     ) {
-        let pid: (i32, i32, i32) = get_tile_block_id();
-        let r: i32 = pid.0;
         let tep: Partition<i32, { [1] }> = tile_expert.partition(const_shape![1]);
+        let ntp: Partition<i32, { [1] }> = ntiles.partition(const_shape![1]);
+        let total: i32 = scalar_i32(&ntp, 0i32) * BM;
+        let mut r: i32 = get_tile_block_id().0;
+        while r < total {
         let e: i32 = scalar_i32(&tep, r / BM);
         if e >= 0i32 {
             let offp: Partition<i32, { [1] }> = off.partition(const_shape![1]);
@@ -337,6 +349,8 @@ pub mod moe_kernels {
                 let mut ps = unsafe { s.partition_full_mut(const_shape![1, G]) };
                 ps.store(st, [r, 0i32]);
             }
+        }
+        r = r + num_blocks;
         }
     }
 
@@ -482,10 +496,14 @@ pub mod moe_kernels {
         tile_expert: &Tensor<i32, { [-1] }>,
         off: &Tensor<i32, { [-1] }>,
         cnt: &Tensor<i32, { [-1] }>,
+            ntiles: &Tensor<i32, { [-1] }>,
+        num_blocks: i32,
     ) {
-        let pid: (i32, i32, i32) = get_tile_block_id();
-        let r: i32 = pid.0;
         let tep: Partition<i32, { [1] }> = tile_expert.partition(const_shape![1]);
+        let ntp: Partition<i32, { [1] }> = ntiles.partition(const_shape![1]);
+        let total: i32 = scalar_i32(&ntp, 0i32) * BM;
+        let mut r: i32 = get_tile_block_id().0;
+        while r < total {
         let e: i32 = scalar_i32(&tep, r / BM);
         if e >= 0i32 {
             let offp: Partition<i32, { [1] }> = off.partition(const_shape![1]);
@@ -501,6 +519,8 @@ pub mod moe_kernels {
                 let mut ps = unsafe { s.partition_full_mut(const_shape![1, NS]) };
                 ps.store(tst, [r, 0i32]);
             }
+        }
+        r = r + num_blocks;
         }
     }
 
@@ -580,16 +600,24 @@ pub mod moe_kernels {
         tile_expert: &Tensor<i32, { [-1] }>,
         igs: &Tensor<f32, { [-1] }>,
         inter: i32,
+            ntiles: &Tensor<i32, { [-1] }>,
+        num_blocks: i32,
     ) {
-        let pid: (i32, i32, i32) = get_tile_block_id();
         let tep: Partition<i32, { [1] }> = tile_expert.partition(const_shape![1]);
-        let e: i32 = scalar_i32(&tep, (pid.0 * RB) / BM);
+        let ntp: Partition<i32, { [1] }> = ntiles.partition(const_shape![1]);
+        let nj: i32 = inter / B;
+        let total: i32 = scalar_i32(&ntp, 0i32) * (BM / RB) * nj;
+        let mut unit: i32 = get_tile_block_id().0;
+        while unit < total {
+        let rb: i32 = unit / nj;
+        let cb: i32 = unit % nj;
+        let e: i32 = scalar_i32(&tep, (rb * RB) / BM);
         if e >= 0i32 {
             let ip: Partition<f32, { [1] }> = igs.partition(const_shape![1]);
             let a: f32 = scalar_f32(&ip, e);
             let part: Partition<bf16, { [RB, B] }> = gu.partition(const_shape![RB, B]);
-            let tg: Tile<bf16, { [RB, B] }> = part.load([pid.0, pid.1]);
-            let tu: Tile<bf16, { [RB, B] }> = part.load([pid.0, pid.1 + inter / B]);
+            let tg: Tile<bf16, { [RB, B] }> = part.load([rb, cb]);
+            let tu: Tile<bf16, { [RB, B] }> = part.load([rb, cb + inter / B]);
             let g: Tile<f32, { [RB, B] }> = convert_tile(tg);
             let u: Tile<f32, { [RB, B] }> = convert_tile(tu);
             let x3: Tile<f32, { [RB, B] }> = g * g * g;
@@ -624,13 +652,16 @@ pub mod moe_kernels {
                 let y2: Tile<f32, { [RB, B] }> = y.reshape(const_shape![RB, B]);
                 let d: Tile<bf16, { [RB, B] }> = ftof(y2, rounding::NearestEven);
                 let mut pd = unsafe { dq.partition_full_mut(const_shape![RB, B]) };
-                pd.store(d, [pid.0, pid.1]);
-            } else {
-                let mut pq = unsafe { q.partition_full_mut(const_shape![RB, BP]) };
-                pq.store(qt.pack(const_shape![RB, BP]), [pid.0, pid.1]);
-                let mut ps = unsafe { s.partition_full_mut(const_shape![RB, G]) };
-                ps.store(st, [pid.0, pid.1]);
+                pd.store(d, [rb, cb]);
             }
+            if DQ == 0i32 {
+                let mut pq = unsafe { q.partition_full_mut(const_shape![RB, BP]) };
+                pq.store(qt.pack(const_shape![RB, BP]), [rb, cb]);
+                let mut ps = unsafe { s.partition_full_mut(const_shape![RB, G]) };
+                ps.store(st, [rb, cb]);
+            }
+        }
+        unit = unit + num_blocks;
         }
     }
 
@@ -772,14 +803,16 @@ pub fn moe_scatter<'a>(inv: &'a Tensor<i32>, perm: &'a Tensor<i32>, idx: &'a Ten
 #[allow(clippy::too_many_arguments)]
 pub fn moe_gather_quant<'a>(q: &'a Tensor<f4e2m1fnx2>, s: &'a Tensor<f8e4m3fn>, x: &'a Tensor<bf16>,
                             perm: &'a Tensor<i32>, tile_expert: &'a Tensor<i32>, off: &'a Tensor<i32>,
-                            cnt: &'a Tensor<i32>, igs: &'a Tensor<f32>, bm: usize) -> Result<impl GraphNode + 'a> {
+                            cnt: &'a Tensor<i32>, igs: &'a Tensor<f32>, ntiles: &'a Tensor<i32>, bm: usize)
+    -> Result<impl GraphNode + 'a> {
     let (rows, _) = rows_cols(q)?;
     let (_, n) = rows_cols(x)?;
     ensure!(n % 16 == 0 && rows % bm == 0, "gather_quant: {n} columns, {rows} rows (BM {bm})");
     let p = np2(n);
-    Ok(unsafe { moe_kernels::g4_moe_gather_quant(q, s, x, perm, tile_expert, off, cnt, igs) }
+    let blocks = rows.min(ROW_GRID);
+    Ok(unsafe { moe_kernels::g4_moe_gather_quant(q, s, x, perm, tile_expert, off, cnt, igs, ntiles, blocks as i32) }
         .generics(vec![p.to_string(), (p / 2).to_string(), (p / 16).to_string(), bm.to_string()])
-        .grid((rows as u32, 1, 1)))
+        .grid((blocks as u32, 1, 1)))
 }
 
 /// Shape checks of the grouped GEMM `z [rows, N] = x [rows, K] · w[e]ᵀ` over the live tiles of the grouped row space,
@@ -837,22 +870,25 @@ pub fn moe_gemm_qdq<'a>(z: &'a Tensor<bf16>, x: &'a Tensor<f4e2m1fnx2>, xs: &'a 
 /// Rows per tile block and columns per tile block of [`moe_kernels::g4_moe_gelu_quant`].
 pub const GELU_ROWS: usize = 16;
 pub const GELU_COLS: usize = 64;
-#[allow(clippy::too_many_arguments)]
+
 /// GELU-tanh·mul + quantize of the grouped rows; with `dq`, the QDQ (dequantized bf16) values are stored there
 /// instead of the packed values and scales.
 #[allow(clippy::too_many_arguments)]
 pub fn moe_gelu_quant<'a>(q: &'a Tensor<f4e2m1fnx2>, s: &'a Tensor<f8e4m3fn>, dq: Option<&'a Tensor<bf16>>,
-                          gu: &'a Tensor<bf16>, tile_expert: &'a Tensor<i32>, igs: &'a Tensor<f32>, bm: usize)
-    -> Result<impl GraphNode + 'a> {
+                          gu: &'a Tensor<bf16>, tile_expert: &'a Tensor<i32>, igs: &'a Tensor<f32>,
+                          ntiles: &'a Tensor<i32>, bm: usize) -> Result<impl GraphNode + 'a> {
     let (rows, n2) = rows_cols(gu)?;
     let i = n2 / 2;
     let (rb, b) = (GELU_ROWS, GELU_COLS);
     ensure!(n2 % 2 == 0 && i % b == 0 && bm % rb == 0 && rows % rb == 0, "gelu_quant: [{rows}, {n2}] (BM {bm})");
     let dq_flag = dq.is_some();
-    Ok(unsafe { moe_kernels::g4_moe_gelu_quant(q, s, dq.unwrap_or(gu), gu, tile_expert, igs, i as i32) }
-        .generics(vec![rb.to_string(), b.to_string(), (b / 2).to_string(), (b / 16).to_string(), bm.to_string(),
-                       u8::from(dq_flag).to_string()])
-        .grid(((rows / rb) as u32, (i / b) as u32, 1)))
+    let blocks = ((rows / rb) * (i / b)).min(ROW_GRID);
+    Ok(unsafe {
+        moe_kernels::g4_moe_gelu_quant(q, s, dq.unwrap_or(gu), gu, tile_expert, igs, i as i32, ntiles, blocks as i32)
+    }
+    .generics(vec![rb.to_string(), b.to_string(), (b / 2).to_string(), (b / 16).to_string(), bm.to_string(),
+                   u8::from(dq_flag).to_string()])
+    .grid((blocks as u32, 1, 1)))
 }
 
 pub fn moe_combine<'a>(out: &'a Tensor<bf16>, y: &'a Tensor<bf16>, inv: &'a Tensor<i32>, w: &'a Tensor<f32>,
@@ -1018,7 +1054,7 @@ pub fn run_moe(exec: &cuda_async::device_operation::ExecutionContext, sh: &MoeSh
             }
             mark("moe.gather")?;
             unsafe {
-                moe_gather_bf16(sc.y, tdq, sc.perm, sc.tile_expert, sc.off, sc.cnt, sh.bm)?
+                moe_gather_bf16(sc.y, tdq, sc.perm, sc.tile_expert, sc.off, sc.cnt, sc.ntiles, sh.bm)?
                     .execute(exec)
                     .map_err(err("g4_moe_gather_bf16"))?;
             }
@@ -1031,7 +1067,7 @@ pub fn run_moe(exec: &cuda_async::device_operation::ExecutionContext, sh: &MoeSh
             }
             mark("moe.gelu_quant")?;
             unsafe {
-                moe_gelu_quant(sc.aq, sc.as_, Some(adq), sc.gu, sc.tile_expert, ex.igs_dn, sh.bm)?
+                moe_gelu_quant(sc.aq, sc.as_, Some(adq), sc.gu, sc.tile_expert, ex.igs_dn, sc.ntiles, sh.bm)?
                     .execute(exec)
                     .map_err(err("g4_moe_gelu_quant"))?;
             }
@@ -1050,7 +1086,7 @@ pub fn run_moe(exec: &cuda_async::device_operation::ExecutionContext, sh: &MoeSh
                     unsafe { quant_rows(sc.tq, sc.ts, None, x, igs)?.execute(exec).map_err(err("g4_quant_rows"))? };
                     mark("moe.gather")?;
                     unsafe {
-                        moe_gather_q(sc.xq, sc.xs, sc.tq, sc.ts, sc.perm, sc.tile_expert, sc.off, sc.cnt, sh.bm)?
+                        moe_gather_q(sc.xq, sc.xs, sc.tq, sc.ts, sc.perm, sc.tile_expert, sc.off, sc.cnt, sc.ntiles, sh.bm)?
                             .execute(exec)
                             .map_err(err("g4_moe_gather_q"))?;
                     }
@@ -1058,7 +1094,7 @@ pub fn run_moe(exec: &cuda_async::device_operation::ExecutionContext, sh: &MoeSh
                 None => {
                     mark("moe.gather_quant")?;
                     unsafe {
-                        moe_gather_quant(sc.xq, sc.xs, x, sc.perm, sc.tile_expert, sc.off, sc.cnt, ex.igs_gu, sh.bm)?
+                        moe_gather_quant(sc.xq, sc.xs, x, sc.perm, sc.tile_expert, sc.off, sc.cnt, ex.igs_gu, sc.ntiles, sh.bm)?
                             .execute(exec)
                             .map_err(err("g4_moe_gather_quant"))?;
                     }
@@ -1073,7 +1109,7 @@ pub fn run_moe(exec: &cuda_async::device_operation::ExecutionContext, sh: &MoeSh
             }
             mark("moe.gelu_quant")?;
             unsafe {
-                moe_gelu_quant(sc.aq, sc.as_, None, sc.gu, sc.tile_expert, ex.igs_dn, sh.bm)?
+                moe_gelu_quant(sc.aq, sc.as_, None, sc.gu, sc.tile_expert, ex.igs_dn, sc.ntiles, sh.bm)?
                     .execute(exec)
                     .map_err(err("g4_moe_gelu_quant"))?;
             }
@@ -1088,7 +1124,7 @@ pub fn run_moe(exec: &cuda_async::device_operation::ExecutionContext, sh: &MoeSh
         MoeNumerics::Qdq { gu_lo, gu_hi, dn } => {
             mark("moe.gather_quant")?;
             unsafe {
-                moe_gather_quant(sc.xq, sc.xs, x, sc.perm, sc.tile_expert, sc.off, sc.cnt, ex.igs_gu, sh.bm)?
+                moe_gather_quant(sc.xq, sc.xs, x, sc.perm, sc.tile_expert, sc.off, sc.cnt, ex.igs_gu, sc.ntiles, sh.bm)?
                     .execute(exec)
                     .map_err(err("g4_moe_gather_quant"))?;
             }
@@ -1101,7 +1137,7 @@ pub fn run_moe(exec: &cuda_async::device_operation::ExecutionContext, sh: &MoeSh
             }
             mark("moe.gelu_quant")?;
             unsafe {
-                moe_gelu_quant(sc.aq, sc.as_, None, sc.gu, sc.tile_expert, ex.igs_dn, sh.bm)?
+                moe_gelu_quant(sc.aq, sc.as_, None, sc.gu, sc.tile_expert, ex.igs_dn, sc.ntiles, sh.bm)?
                     .execute(exec)
                     .map_err(err("g4_moe_gelu_quant"))?;
             }
@@ -1180,13 +1216,14 @@ pub fn moe_gemm_bf16<'a>(z: &'a Tensor<bf16>, x: &'a Tensor<bf16>, w: &'a Tensor
 /// `out [rows, K]`.
 #[allow(clippy::too_many_arguments)]
 pub fn moe_gather_bf16<'a>(out: &'a Tensor<bf16>, x: &'a Tensor<bf16>, perm: &'a Tensor<i32>,
-                           tile_expert: &'a Tensor<i32>, off: &'a Tensor<i32>, cnt: &'a Tensor<i32>, bm: usize)
-    -> Result<impl GraphNode + 'a> {
+                           tile_expert: &'a Tensor<i32>, off: &'a Tensor<i32>, cnt: &'a Tensor<i32>,
+                           ntiles: &'a Tensor<i32>, bm: usize) -> Result<impl GraphNode + 'a> {
     let (rows, k) = rows_cols(out)?;
     ensure!(rows_cols(x)?.1 == k && rows % bm == 0, "moe_gather_bf16: out {:?} x {:?}", out.shape(), x.shape());
-    Ok(unsafe { moe_kernels::g4_moe_gather_bf16(out, x, perm, tile_expert, off, cnt) }
+    let blocks = rows.min(ROW_GRID);
+    Ok(unsafe { moe_kernels::g4_moe_gather_bf16(out, x, perm, tile_expert, off, cnt, ntiles, blocks as i32) }
         .generics(vec![np2(k).to_string(), bm.to_string()])
-        .grid((rows as u32, 1, 1)))
+        .grid((blocks as u32, 1, 1)))
 }
 
 /// [`moe_kernels::g4_moe_gather_q`]: copy each real route's quantized token row (`tq [T, K/2]`, `ts [T, K/16]`) to
@@ -1194,11 +1231,13 @@ pub fn moe_gather_bf16<'a>(out: &'a Tensor<bf16>, x: &'a Tensor<bf16>, perm: &'a
 #[allow(clippy::too_many_arguments)]
 pub fn moe_gather_q<'a>(q: &'a Tensor<f4e2m1fnx2>, s: &'a Tensor<f8e4m3fn>, tq: &'a Tensor<f4e2m1fnx2>,
                         ts: &'a Tensor<f8e4m3fn>, perm: &'a Tensor<i32>, tile_expert: &'a Tensor<i32>,
-                        off: &'a Tensor<i32>, cnt: &'a Tensor<i32>, bm: usize) -> Result<impl GraphNode + 'a> {
+                        off: &'a Tensor<i32>, cnt: &'a Tensor<i32>, ntiles: &'a Tensor<i32>, bm: usize)
+    -> Result<impl GraphNode + 'a> {
     let (rows, kp) = rows_cols(q)?;
     ensure!(rows_cols(tq)?.1 == kp && rows_cols(ts)?.1 == rows_cols(s)?.1 && rows % bm == 0, "moe_gather_q shapes");
     let ks = rows_cols(s)?.1;
-    Ok(unsafe { moe_kernels::g4_moe_gather_q(q, s, tq, ts, perm, tile_expert, off, cnt) }
+    let blocks = rows.min(ROW_GRID);
+    Ok(unsafe { moe_kernels::g4_moe_gather_q(q, s, tq, ts, perm, tile_expert, off, cnt, ntiles, blocks as i32) }
         .generics(vec![np2(kp).to_string(), np2(ks).to_string(), bm.to_string()])
-        .grid((rows as u32, 1, 1)))
+        .grid((blocks as u32, 1, 1)))
 }

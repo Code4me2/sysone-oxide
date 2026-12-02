@@ -10,5 +10,11 @@
    "bytes": 1291502,
    "sha256": "597d7f7ee744e0681ead4741dcba0f5552e01403e4d76d892e48ec171f485d38"
   }
+ },
+ "sysone_g1": {
+  "candidates/sysone_g1/eval/part-000.json": {
+   "bytes": 1291498,
+   "sha256": "ae357910a9abc9a9016acd5d3af846cc3d69b10b7e58b8f8759a4574e7ad4adb"
+  }
  }
 }
