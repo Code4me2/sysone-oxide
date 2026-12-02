@@ -469,6 +469,32 @@ pub mod kernels {
         po.store(o, [pid.0, 0i32]);
     }
 
+    /// NVFP4 dequantization of one row (tile block = row), compressed-tensors' `_dequantize` as the QDQ reference
+    /// applies it to weights and activations: `out[k] = bf16(e2m1[k] · (f32(s8[k/16]) / gs))` (f32 division, f32
+    /// product, one bf16 rounding). Generics: `NP` (columns, power of two), `NPP = NP/2`, `G = NP/16`.
+    #[cutile::entry(unchecked_accesses = true)]
+    pub unsafe fn g4_dequant_nvfp4<const NP: i32, const NPP: i32, const G: i32>(
+        out: &Tensor<bf16, { [-1, -1] }>,
+        q: &Tensor<f4e2m1fnx2, { [-1, -1] }>,
+        s: &Tensor<f8e4m3fn, { [-1, -1] }>,
+        gs: f32,
+    ) {
+        let pid: (i32, i32, i32) = get_tile_block_id();
+        let tq: Tile<f4e2m1fnx2, { [1, NPP] }> = q.partition(const_shape![1, NPP]).load([pid.0, 0i32]);
+        let e: Tile<f4e2m1fn, { [1, NP] }> = tq.unpack(const_shape![1, NP]);
+        let ef: Tile<f32, { [1, NP] }> = convert_tile(e);
+        let ts: Tile<f8e4m3fn, { [1, G] }> = s.partition(const_shape![1, G]).load([pid.0, 0i32]);
+        let sf: Tile<f32, { [1, G] }> = convert_tile(ts);
+        let gst: Tile<f32, { [1, G] }> = gs.broadcast(const_shape![1, G]);
+        let eff: Tile<f32, { [1, G] }> = divf(sf, gst, rounding::NearestEven, ftz::Disabled);
+        let effb: Tile<f32, { [1, G, 16] }> = eff.reshape(const_shape![1, G, 1]).broadcast(const_shape![1, G, 16]);
+        let y: Tile<f32, { [1, G, 16] }> =
+            mulf(ef.reshape(const_shape![1, G, 16]), effb, rounding::NearestEven, ftz::Disabled);
+        let o: Tile<bf16, { [1, NP] }> = ftof(y.reshape(const_shape![1, NP]), rounding::NearestEven);
+        let mut po = unsafe { out.partition_full_mut(const_shape![1, NP]) };
+        po.store(o, [pid.0, 0i32]);
+    }
+
     /// `out[t] = tanh(x[t] / cap) · cap` in fp32. Generics: `NP`.
     #[cutile::entry(unchecked_accesses = true)]
     pub unsafe fn g4_softcap<const NP: i32>(out: &Tensor<f32, { [-1, -1] }>, x: &Tensor<f32, { [-1, -1] }>, cap: f32) {
@@ -630,7 +656,7 @@ pub mod head_kernels {
 }
 
 /// Fields per [`G4AttnPlan`] work item.
-pub const G4_WORK_FIELDS: usize = 8;
+pub const G4_WORK_FIELDS: usize = 10;
 /// "No limit" for the mask offsets of unmasked ranges (any key index difference is far smaller).
 pub const NO_MASK: i32 = 1 << 28;
 
@@ -643,11 +669,16 @@ pub mod attn_kernels {
         tile_to_scalar(t.reshape(const_shape![]))
     }
 
-    /// Masked segment attention for Gemma 4 (no gate). Grid `(num_items, HK, D / DV)`. A work item is
-    /// `q0, q_len, a0, a_len, b0, b_len, da, db` (see [`super::G4AttnPlan`]): query rows `[q0, q0 + q_len)` of one
-    /// segment attend to key range A then key range B (packed rows), with key `j` of range `r` visible to query `i`
-    /// iff `j - i <= d_r` and `j - i > d_r - window`. q `[T, HQ, D]`, k and v `[T, HK, D]`, out `[T, HQ, D]`, all
-    /// contiguous. Scores, softmax and P in fp32 (P enters the bf16 MMA in `PS` parts), output rounded to bf16.
+    /// Masked segment attention for Gemma 4 (no gate), with the reference's SDPA numerics (G0, docs/G0.md): online
+    /// softmax over key blocks of `sb` keys aligned to key position 0 (the reference's kv index), P rounded to bf16
+    /// before the P·V MMA (`PS = 1`; `PS = 2, 3` split P into more bf16 parts, approximating an fp32 P), the row sum
+    /// of the fp32 P, the output divided by it at the end. Grid `(num_items, HK, D / DV)`. A work item is
+    /// `q0, q_len, qp0, a_row0, a_lo, a_hi, b_row0, b_lo, b_hi, sb` (see [`super::G4AttnPlan`]): query rows
+    /// `[q0, q0 + q_len)` (positions from `qp0`) attend to key positions `[a_lo, a_hi)` of range A (packed row
+    /// `a_row0 + position`) and `[b_lo, b_hi)` of range B (row `b_row0 + position`), with key position `k` visible
+    /// to the query at position `p` iff `k <= p` (when `causal`) and `k > p - window`. A super-block of `sb` keys
+    /// (a multiple of `BN`) takes two passes over its `BN`-key sub-blocks: the block's row maximum, then P and P·V.
+    /// q `[T, HQ, D]`, k and v `[T, HK, D]`, out `[T, HQ, D]`, all contiguous. Output rounded to bf16.
     /// Generics: `BM, BN, D, G (= HQ/HK), ME (= BM·G), HQ, HK, LAT, PS, DV`.
     #[cutile::entry(unchecked_accesses = true)]
     pub unsafe fn g4_attn<
@@ -669,6 +700,7 @@ pub mod attn_kernels {
         work_ptr: *mut i32,
         num_items: i32,
         qk_scale: f32,
+        causal: i32,
         window: i32,
     ) {
         let pid: (i32, i32, i32) = get_tile_block_id();
@@ -677,19 +709,22 @@ pub mod attn_kernels {
         let dz: i32 = pid.2;
         let tok: Token = new_token_unordered();
 
-        let work_shape: Shape<{ [-1] }> = Shape::<{ [-1] }> { dims: &[num_items * 8i32] };
+        let work_shape: Shape<{ [-1] }> = Shape::<{ [-1] }> { dims: &[num_items * 10i32] };
         let work_strides: Array<{ [1] }> = Array::<{ [1] }> { dims: &[] };
         let work_tv: Tensor<i32, { [-1] }> =
             unsafe { make_tensor_view(pointer_to_tile(work_ptr), work_shape, work_strides, tok) };
         let work_part: Partition<i32, { [1] }> = work_tv.partition(const_shape![1]);
-        let q0: i32 = scalar_at(&work_part, item * 8i32);
-        let q_len: i32 = scalar_at(&work_part, item * 8i32 + 1i32);
-        let a0: i32 = scalar_at(&work_part, item * 8i32 + 2i32);
-        let a_len: i32 = scalar_at(&work_part, item * 8i32 + 3i32);
-        let b0: i32 = scalar_at(&work_part, item * 8i32 + 4i32);
-        let b_len: i32 = scalar_at(&work_part, item * 8i32 + 5i32);
-        let da: i32 = scalar_at(&work_part, item * 8i32 + 6i32);
-        let db: i32 = scalar_at(&work_part, item * 8i32 + 7i32);
+        let w0: i32 = item * 10i32;
+        let q0: i32 = scalar_at(&work_part, w0);
+        let q_len: i32 = scalar_at(&work_part, w0 + 1i32);
+        let qp0: i32 = scalar_at(&work_part, w0 + 2i32);
+        let a_row0: i32 = scalar_at(&work_part, w0 + 3i32);
+        let a_lo: i32 = scalar_at(&work_part, w0 + 4i32);
+        let a_hi: i32 = scalar_at(&work_part, w0 + 5i32);
+        let b_row0: i32 = scalar_at(&work_part, w0 + 6i32);
+        let b_lo: i32 = scalar_at(&work_part, w0 + 7i32);
+        let b_hi: i32 = scalar_at(&work_part, w0 + 8i32);
+        let sb: i32 = scalar_at(&work_part, w0 + 9i32);
 
         if q_len > 0i32 {
             let scale_log2: f32 = qk_scale * 1.4426950408889634f32;
@@ -699,14 +734,28 @@ pub mod attn_kernels {
             let zero_md: Tile<f32, { [ME, DV] }> = constant(0.0f32, const_shape![ME, DV]);
             let one_i: Tile<i32, { [ME, BN] }> = constant(1i32, const_shape![ME, BN]);
             let zero_i: Tile<i32, { [ME, BN] }> = constant(0i32, const_shape![ME, BN]);
+            let zero_kf: Tile<f32, { [BN, D] }> = constant(0.0f32, const_shape![BN, D]);
+            let zero_kd: Tile<bf16, { [BN, D] }> = convert_tile(zero_kf);
+            let zero_vf: Tile<f32, { [BN, DV] }> = constant(0.0f32, const_shape![BN, DV]);
+            let zero_vd: Tile<bf16, { [BN, DV] }> = convert_tile(zero_vf);
             let offs_n: Tile<i32, { [BN] }> = iota(const_shape![BN]);
+            let offs_kd: Tile<i32, { [BN, D] }> = offs_n.reshape(const_shape![BN, 1]).broadcast(const_shape![BN, D]);
+            let offs_vd: Tile<i32, { [BN, DV] }> = offs_n.reshape(const_shape![BN, 1]).broadcast(const_shape![BN, DV]);
             let offs_n: Tile<i32, { [ME, BN] }> = offs_n.reshape(const_shape![1, BN]).broadcast(const_shape![ME, BN]);
-            // Query token index (within the item) of every MMA row: row = tok * G + g.
+            // Query position of every MMA row: row = tok * G + g.
             let offs_m: Tile<i32, { [BM] }> = iota(const_shape![BM]);
             let offs_m: Tile<i32, { [ME, BN] }> = offs_m
                 .reshape(const_shape![BM, 1, 1])
                 .broadcast(const_shape![BM, G, BN])
                 .reshape(const_shape![ME, BN]);
+            let qpos: Tile<i32, { [ME, BN] }> = qp0.broadcast(const_shape![ME, BN]) + offs_m;
+            let cadd: i32 = if causal != 0i32 { 0i32 } else { 1i32 << 29i32 };
+            let qlim: Tile<i32, { [ME, BN] }> = qpos + cadd.broadcast(const_shape![ME, BN]);
+            let wlo: Tile<i32, { [ME, BN] }> = qpos - window.broadcast(const_shape![ME, BN]);
+            let a_lo_t: Tile<i32, { [ME, BN] }> = a_lo.broadcast(const_shape![ME, BN]);
+            let a_hi_t: Tile<i32, { [ME, BN] }> = a_hi.broadcast(const_shape![ME, BN]);
+            let b_lo_t: Tile<i32, { [ME, BN] }> = b_lo.broadcast(const_shape![ME, BN]);
+            let b_hi_t: Tile<i32, { [ME, BN] }> = b_hi.broadcast(const_shape![ME, BN]);
 
             let q_shape: Shape<{ [-1, HQ, D] }> = Shape::<{ [-1, HQ, D] }> { dims: &[q_len] };
             let q_strides: Array<{ [-1, -1, 1] }> = Array::<{ [-1, -1, 1] }> { dims: &[HQ * D, D] };
@@ -724,68 +773,135 @@ pub mod attn_kernels {
             let kv_strides: Array<{ [-1, 1] }> = Array::<{ [-1, 1] }> { dims: &[HK * D] };
             let dv_off: i32 = dz * DV;
 
-            for r in 0i32..2i32 {
-                let r0: i32 = if r == 0i32 { a0 } else { b0 };
-                let r_len: i32 = if r == 0i32 { a_len } else { b_len };
-                let dr: i32 = if r == 0i32 { da } else { db };
-                let kv_shape: Shape<{ [-1, D] }> = Shape::<{ [-1, D] }> { dims: &[max(r_len, 1i32)] };
-                let v_shape: Shape<{ [-1, DV] }> = Shape::<{ [-1, DV] }> { dims: &[max(r_len, 1i32)] };
-                let k_base: PointerTile<*mut bf16, { [] }> = pointer_to_tile(k_ptr).offset((r0 * HK + kvh) * D);
-                let v_base: PointerTile<*mut bf16, { [] }> =
-                    pointer_to_tile(v_ptr).offset((r0 * HK + kvh) * D + dv_off);
-                let k_tv: Tensor<bf16, { [-1, D] }> = unsafe { make_tensor_view(k_base, kv_shape, kv_strides, tok) };
-                let v_tv: Tensor<bf16, { [-1, DV] }> = unsafe { make_tensor_view(v_base, v_shape, kv_strides, tok) };
-                let k_part: Partition<bf16, { [BN, D] }> = k_tv.partition(const_shape![BN, D]);
-                let v_part: Partition<bf16, { [BN, DV] }> = v_tv.partition(const_shape![BN, DV]);
-                let n_blocks: i32 = ceil_div(r_len, BN);
-                let hi_t: Tile<i32, { [ME, BN] }> = dr.broadcast(const_shape![ME, BN]);
-                let lo_t: Tile<i32, { [ME, BN] }> = (dr - window).broadcast(const_shape![ME, BN]);
-                let len_t: Tile<i32, { [ME, BN] }> = r_len.broadcast(const_shape![ME, BN]);
-                for j in 0i32..n_blocks {
-                    let tk: Tile<bf16, { [BN, D] }> =
-                        load_view_tko(&k_part, [j, 0i32], ordering::Weak, scope::TileBlock, Some(LAT), tma::Enabled);
-                    let tkt: Tile<bf16, { [D, BN] }> = permute(tk, transpose);
-                    let qk: Tile<f32, { [ME, BN] }> = mma(tq, tkt, zero_mn);
-                    let key: Tile<i32, { [ME, BN] }> = (j * BN).broadcast(const_shape![ME, BN]) + offs_n;
-                    let rel: Tile<i32, { [ME, BN] }> = key - offs_m;
-                    let in_range: Tile<bool, { [ME, BN] }> = lt_tile(key, len_t);
-                    let below: Tile<bool, { [ME, BN] }> = le_tile(rel, hi_t);
-                    let above: Tile<bool, { [ME, BN] }> = gt_tile(rel, lo_t);
-                    let v1: Tile<i32, { [ME, BN] }> = select(in_range, one_i, zero_i);
-                    let v2: Tile<i32, { [ME, BN] }> = select(below, v1, zero_i);
-                    let v3: Tile<i32, { [ME, BN] }> = select(above, v2, zero_i);
-                    let valid: Tile<bool, { [ME, BN] }> = eq_tile(v3, one_i);
-                    let qk: Tile<f32, { [ME, BN] }> = select(valid, qk, neg_big);
-                    let qk_max: Tile<f32, { [ME] }> = reduce_max(qk, 1i32);
-                    let m_ij: Tile<f32, { [ME, 1] }> =
-                        max_tile(m_i, qk_max.reshape(const_shape![ME, 1]) * scale_log2.broadcast(const_shape![ME, 1]));
-                    let p: Tile<f32, { [ME, BN] }> =
-                        exp2(qk * scale_t - m_ij.broadcast(const_shape![ME, BN]), ftz::Disabled);
-                    // Masked keys contribute exactly zero (also when a whole block is masked for a row).
-                    let p: Tile<f32, { [ME, BN] }> = select(valid, p, zero_mn);
-                    let l_ij: Tile<f32, { [ME] }> = reduce_sum(p, 1i32);
-                    let alpha: Tile<f32, { [ME, 1] }> = exp2(m_i - m_ij, ftz::Disabled);
-                    l_i = l_i * alpha + l_ij.reshape(const_shape![ME, 1]);
-                    let tv: Tile<bf16, { [BN, DV] }> =
-                        load_view_tko(&v_part, [j, 0i32], ordering::Weak, scope::TileBlock, Some(LAT), tma::Enabled);
-                    let p_hi: Tile<bf16, { [ME, BN] }> = convert_tile(p);
-                    let mut pv: Tile<f32, { [ME, DV] }> = zero_md;
-                    if PS > 1i32 {
-                        let p_hi_f: Tile<f32, { [ME, BN] }> = convert_tile(p_hi);
-                        let p_r1: Tile<f32, { [ME, BN] }> = p - p_hi_f;
-                        let p_mid: Tile<bf16, { [ME, BN] }> = convert_tile(p_r1);
-                        if PS > 2i32 {
-                            let p_mid_f: Tile<f32, { [ME, BN] }> = convert_tile(p_mid);
-                            let p_lo: Tile<bf16, { [ME, BN] }> = convert_tile(p_r1 - p_mid_f);
-                            pv = mma(p_lo, tv, pv);
+            // Key views anchored at position 0 of each range (row = row0 + position); rows past `hi` read as 0.
+            let has_a: bool = a_hi > a_lo;
+            let has_b: bool = b_hi > b_lo;
+            let lo: i32 = if has_a { a_lo } else { b_lo };
+            let hi: i32 = if has_b { b_hi } else { a_hi };
+            // Positions below `split` come from range A, the rest from range B.
+            let split: i32 = if has_b { b_lo } else { hi + BN };
+            let a_rows: i32 = max(a_hi, 1i32);
+            let b_rows: i32 = max(b_hi, 1i32);
+            let a_kshape: Shape<{ [-1, D] }> = Shape::<{ [-1, D] }> { dims: &[a_rows] };
+            let b_kshape: Shape<{ [-1, D] }> = Shape::<{ [-1, D] }> { dims: &[b_rows] };
+            let a_vshape: Shape<{ [-1, DV] }> = Shape::<{ [-1, DV] }> { dims: &[a_rows] };
+            let b_vshape: Shape<{ [-1, DV] }> = Shape::<{ [-1, DV] }> { dims: &[b_rows] };
+            let ka_base: PointerTile<*mut bf16, { [] }> = pointer_to_tile(k_ptr).offset((a_row0 * HK + kvh) * D);
+            let kb_base: PointerTile<*mut bf16, { [] }> = pointer_to_tile(k_ptr).offset((b_row0 * HK + kvh) * D);
+            let va_base: PointerTile<*mut bf16, { [] }> =
+                pointer_to_tile(v_ptr).offset((a_row0 * HK + kvh) * D + dv_off);
+            let vb_base: PointerTile<*mut bf16, { [] }> =
+                pointer_to_tile(v_ptr).offset((b_row0 * HK + kvh) * D + dv_off);
+            let ka_tv: Tensor<bf16, { [-1, D] }> = unsafe { make_tensor_view(ka_base, a_kshape, kv_strides, tok) };
+            let kb_tv: Tensor<bf16, { [-1, D] }> = unsafe { make_tensor_view(kb_base, b_kshape, kv_strides, tok) };
+            let va_tv: Tensor<bf16, { [-1, DV] }> = unsafe { make_tensor_view(va_base, a_vshape, kv_strides, tok) };
+            let vb_tv: Tensor<bf16, { [-1, DV] }> = unsafe { make_tensor_view(vb_base, b_vshape, kv_strides, tok) };
+            let ka_part: Partition<bf16, { [BN, D] }> = ka_tv.partition(const_shape![BN, D]);
+            let kb_part: Partition<bf16, { [BN, D] }> = kb_tv.partition(const_shape![BN, D]);
+            let va_part: Partition<bf16, { [BN, DV] }> = va_tv.partition(const_shape![BN, DV]);
+            let vb_part: Partition<bf16, { [BN, DV] }> = vb_tv.partition(const_shape![BN, DV]);
+            let nsub: i32 = sb / BN;
+            let s0: i32 = (lo / sb) * sb;
+            let n_super: i32 = ceil_div(hi - s0, sb);
+            for si in 0i32..n_super {
+                let base: i32 = s0 + si * sb;
+                // Pass 1: the super-block's row maximum.
+                let mut m_blk: Tile<f32, { [ME, 1] }> = constant(-1.0e30f32, const_shape![ME, 1]);
+                for i in 0i32..nsub {
+                    let u: i32 = base + i * BN;
+                    if u < hi {
+                        let j: i32 = u / BN;
+                        let mut tk: Tile<bf16, { [BN, D] }> = zero_kd;
+                        if u < split {
+                            tk = load_view_tko(&ka_part, [j, 0i32], ordering::Weak, scope::TileBlock, Some(LAT),
+                                               tma::Enabled);
                         }
-                        pv = mma(p_mid, tv, pv);
+                        if u + BN > split {
+                            let tb: Tile<bf16, { [BN, D] }> = load_view_tko(&kb_part, [j, 0i32], ordering::Weak,
+                                                                            scope::TileBlock, Some(LAT), tma::Enabled);
+                            let from_a: Tile<bool, { [BN, D] }> =
+                                lt_tile(offs_kd + u.broadcast(const_shape![BN, D]), split.broadcast(const_shape![BN, D]));
+                            tk = select(from_a, tk, tb);
+                        }
+                        let tkt: Tile<bf16, { [D, BN] }> = permute(tk, transpose);
+                        let qk: Tile<f32, { [ME, BN] }> = mma(tq, tkt, zero_mn);
+                        let kp: Tile<i32, { [ME, BN] }> = u.broadcast(const_shape![ME, BN]) + offs_n;
+                        let ina: Tile<i32, { [ME, BN] }> =
+                            select(ge_tile(kp, a_lo_t), select(lt_tile(kp, a_hi_t), one_i, zero_i), zero_i);
+                        let inb: Tile<i32, { [ME, BN] }> =
+                            select(ge_tile(kp, b_lo_t), select(lt_tile(kp, b_hi_t), one_i, zero_i), zero_i);
+                        let v1: Tile<i32, { [ME, BN] }> = select(le_tile(kp, qlim), ina + inb, zero_i);
+                        let v2: Tile<i32, { [ME, BN] }> = select(gt_tile(kp, wlo), v1, zero_i);
+                        let valid: Tile<bool, { [ME, BN] }> = eq_tile(v2, one_i);
+                        let qk: Tile<f32, { [ME, BN] }> = select(valid, qk, neg_big);
+                        let qk_max: Tile<f32, { [ME] }> = reduce_max(qk, 1i32);
+                        m_blk = max_tile(m_blk, qk_max.reshape(const_shape![ME, 1]));
                     }
-                    pv = mma(p_hi, tv, pv);
-                    let alpha_md: Tile<f32, { [ME, DV] }> = alpha.broadcast(const_shape![ME, DV]);
-                    acc = fma(acc, alpha_md, pv, rounding::NearestEven, ftz::Disabled);
-                    m_i = m_ij;
                 }
+                let m_new: Tile<f32, { [ME, 1] }> = max_tile(m_i, m_blk * scale_log2.broadcast(const_shape![ME, 1]));
+                let alpha: Tile<f32, { [ME, 1] }> = exp2(m_i - m_new, ftz::Disabled);
+                // Pass 2: P (fp32, its row sum) and P·V over the super-block (P rounded to bf16 for the MMA).
+                let mut l_blk: Tile<f32, { [ME, 1] }> = constant(0.0f32, const_shape![ME, 1]);
+                let mut pv: Tile<f32, { [ME, DV] }> = zero_md;
+                for i in 0i32..nsub {
+                    let u: i32 = base + i * BN;
+                    if u < hi {
+                        let j: i32 = u / BN;
+                        let mut tk: Tile<bf16, { [BN, D] }> = zero_kd;
+                        let mut tv: Tile<bf16, { [BN, DV] }> = zero_vd;
+                        if u < split {
+                            tk = load_view_tko(&ka_part, [j, 0i32], ordering::Weak, scope::TileBlock, Some(LAT),
+                                               tma::Enabled);
+                            tv = load_view_tko(&va_part, [j, 0i32], ordering::Weak, scope::TileBlock, Some(LAT),
+                                               tma::Enabled);
+                        }
+                        if u + BN > split {
+                            let tb: Tile<bf16, { [BN, D] }> = load_view_tko(&kb_part, [j, 0i32], ordering::Weak,
+                                                                            scope::TileBlock, Some(LAT), tma::Enabled);
+                            let vb: Tile<bf16, { [BN, DV] }> = load_view_tko(&vb_part, [j, 0i32], ordering::Weak,
+                                                                             scope::TileBlock, Some(LAT), tma::Enabled);
+                            let from_a: Tile<bool, { [BN, D] }> =
+                                lt_tile(offs_kd + u.broadcast(const_shape![BN, D]), split.broadcast(const_shape![BN, D]));
+                            let from_av: Tile<bool, { [BN, DV] }> =
+                                lt_tile(offs_vd + u.broadcast(const_shape![BN, DV]), split.broadcast(const_shape![BN, DV]));
+                            tk = select(from_a, tk, tb);
+                            tv = select(from_av, tv, vb);
+                        }
+                        let tkt: Tile<bf16, { [D, BN] }> = permute(tk, transpose);
+                        let qk: Tile<f32, { [ME, BN] }> = mma(tq, tkt, zero_mn);
+                        let kp: Tile<i32, { [ME, BN] }> = u.broadcast(const_shape![ME, BN]) + offs_n;
+                        let ina: Tile<i32, { [ME, BN] }> =
+                            select(ge_tile(kp, a_lo_t), select(lt_tile(kp, a_hi_t), one_i, zero_i), zero_i);
+                        let inb: Tile<i32, { [ME, BN] }> =
+                            select(ge_tile(kp, b_lo_t), select(lt_tile(kp, b_hi_t), one_i, zero_i), zero_i);
+                        let v1: Tile<i32, { [ME, BN] }> = select(le_tile(kp, qlim), ina + inb, zero_i);
+                        let v2: Tile<i32, { [ME, BN] }> = select(gt_tile(kp, wlo), v1, zero_i);
+                        let valid: Tile<bool, { [ME, BN] }> = eq_tile(v2, one_i);
+                        let p: Tile<f32, { [ME, BN] }> =
+                            exp2(qk * scale_t - m_new.broadcast(const_shape![ME, BN]), ftz::Disabled);
+                        // Masked keys contribute exactly zero (also when a whole block is masked for a row).
+                        let p: Tile<f32, { [ME, BN] }> = select(valid, p, zero_mn);
+                        let l_ij: Tile<f32, { [ME] }> = reduce_sum(p, 1i32);
+                        l_blk = l_blk + l_ij.reshape(const_shape![ME, 1]);
+                        let p_hi: Tile<bf16, { [ME, BN] }> = convert_tile(p);
+                        if PS > 1i32 {
+                            let p_hi_f: Tile<f32, { [ME, BN] }> = convert_tile(p_hi);
+                            let p_r1: Tile<f32, { [ME, BN] }> = p - p_hi_f;
+                            let p_mid: Tile<bf16, { [ME, BN] }> = convert_tile(p_r1);
+                            if PS > 2i32 {
+                                let p_mid_f: Tile<f32, { [ME, BN] }> = convert_tile(p_mid);
+                                let p_lo: Tile<bf16, { [ME, BN] }> = convert_tile(p_r1 - p_mid_f);
+                                pv = mma(p_lo, tv, pv);
+                            }
+                            pv = mma(p_mid, tv, pv);
+                        }
+                        pv = mma(p_hi, tv, pv);
+                    }
+                }
+                l_i = l_i * alpha + l_blk;
+                let alpha_md: Tile<f32, { [ME, DV] }> = alpha.broadcast(const_shape![ME, DV]);
+                acc = fma(acc, alpha_md, pv, rounding::NearestEven, ftz::Disabled);
+                m_i = m_new;
             }
 
             let o: Tile<f32, { [ME, DV] }> = true_div(acc, l_i.broadcast(const_shape![ME, DV]));
@@ -819,15 +935,25 @@ pub mod attn_kernels {
 ///   whole suffix (serve.patch's `noncausal` blocks);
 /// - **full, causal**: `k <= p`.
 ///
-/// Range A is the prefix keys, range B the suffix keys (empty for a prefix tile); each is clipped to the keys some
-/// row of the tile can see, and `d_r = p_first_query - k_first_key(range r)` turns the position mask into
-/// `j - i <= d_r && j - i > d_r - W` on the key index `j` within the range and the query index `i` within the tile
-/// (unmasked ranges use [`NO_MASK`] with an infinite window).
+/// Range A is the prefix keys, range B the suffix keys (empty for a prefix tile), each as a position interval
+/// clipped to the keys some row of the tile can see; a key's packed row is `a_row0 + k` (A) or `b_row0 + k` (B).
+///
+/// **Super-block size `sb`** (the reference's SDPA kernel, measured on the R1 reference, docs/G0.md): the reference
+/// runs the prefix forward and the suffix forward separately with keys indexed by position. A sliding layer's
+/// prefix forward of at most `W` tokens passes no mask (`is_causal`) and runs FlashAttention (key blocks of 64);
+/// every other call passes a mask and runs the memory-efficient kernel (key blocks of 128). Both round P to bf16
+/// before P·V and rescale per key block, so the block boundaries (multiples of `sb` in position) are matched.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct G4AttnPlan {
-    /// `[n, G4_WORK_FIELDS]`: `q0, q_len, a0, a_len, b0, b_len, da, db`; `q_len == 0` marks an empty item.
+    /// `[n, G4_WORK_FIELDS]`: `q0, q_len, qp0, a_row0, a_lo, a_hi, b_row0, b_lo, b_hi, sb`; `q_len == 0` marks an
+    /// empty item.
     pub work: Vec<i32>,
 }
+
+/// Key block of the reference's FlashAttention path (sliding prefix forward without a mask).
+pub const SDPA_FLASH_BLOCK: usize = 64;
+/// Key block of the reference's memory-efficient path (every masked call).
+pub const SDPA_EFFICIENT_BLOCK: usize = 128;
 
 /// How a layer masks (see [`G4AttnPlan`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -844,6 +970,11 @@ impl G4Mask {
             G4Mask::Sliding(w) => w as i32,
             _ => 1 << 30,
         }
+    }
+
+    /// The kernel's `causal` argument.
+    pub fn causal(self) -> bool {
+        !matches!(self, G4Mask::BlockBidirectional)
     }
 }
 
@@ -869,59 +1000,41 @@ impl G4AttnPlan {
                 continue; // the padding segment
             }
             let parent = (!s.is_prefix()).then(|| segments[s.parent as usize]);
+            let sb = match (mask, parent) {
+                (G4Mask::Sliding(w), None) if s.len as usize <= w => SDPA_FLASH_BLOCK,
+                _ => SDPA_EFFICIENT_BLOCK,
+            } as i64;
             let mut q = s.start;
             while q < s.end() {
                 let n = (s.end() - q).min(bm as u32);
                 let p_first = (s.pos0 + (q - s.start)) as i64; // position of the tile's first query
                 let p_last = p_first + n as i64 - 1;
-                let item = match (mask, parent) {
-                    (G4Mask::BlockBidirectional, None) => {
-                        [q as i64, n as i64, s.start as i64, s.len as i64, 0, 0, NO_MASK as i64, NO_MASK as i64]
+                // Position intervals [lo, hi) of the prefix (A) and suffix (B) keys some row of the tile may see.
+                let (lo, hi) = match mask {
+                    G4Mask::Sliding(w) => ((p_first - w as i64 + 1).max(0), p_last + 1),
+                    G4Mask::Causal => (0, p_last + 1),
+                    G4Mask::BlockBidirectional => (0, s.pos0 as i64 + s.len as i64),
+                };
+                let item = match parent {
+                    None => {
+                        let (a_lo, a_hi) = (lo, hi.min(s.len as i64));
+                        [q as i64, n as i64, p_first, s.start as i64, a_lo, a_hi, 0, 0, 0, sb]
                     }
-                    (G4Mask::BlockBidirectional, Some(p)) => [q as i64, n as i64, p.start as i64, p.len as i64,
-                        s.start as i64, s.len as i64, NO_MASK as i64, NO_MASK as i64],
-                    (G4Mask::Causal, None) => {
-                        // Keys at positions 0..=p_last of the segment itself.
-                        [q as i64, n as i64, s.start as i64, p_last + 1, 0, 0, p_first, NO_MASK as i64]
-                    }
-                    (G4Mask::Causal, Some(p)) => {
-                        let b_len = p_last + 1 - s.pos0 as i64;
-                        [q as i64, n as i64, p.start as i64, p.len as i64, s.start as i64, b_len, NO_MASK as i64,
-                         p_first - s.pos0 as i64]
-                    }
-                    (G4Mask::Sliding(w), parent) => {
-                        let w = w as i64;
-                        // Positions [lo, hi) a row of this tile may see: (p_first - w, p_last].
-                        let lo = (p_first - w + 1).max(0);
-                        let hi = p_last + 1;
-                        // The prefix range: its own segment for a prefix tile, else the parent (positions
-                        // 0..parent.len), and the suffix range from pos0.
-                        let (pre_start, pre_len, suf) = match parent {
-                            None => (s.start as i64, hi, None),
-                            Some(p) => (p.start as i64, p.len as i64, Some((s.start as i64, s.pos0 as i64))),
-                        };
-                        let a_lo = lo.min(pre_len);
-                        let a_hi = hi.min(pre_len);
-                        let (a0, a_len, da) = if a_hi > a_lo {
-                            (pre_start + a_lo, a_hi - a_lo, p_first - a_lo)
-                        } else {
-                            (0, 0, 0)
-                        };
-                        let (b0, b_len, db) = match suf {
-                            None => (0, 0, 0),
-                            Some((start, pos0)) => {
-                                let b_lo = lo.max(pos0);
-                                (start + (b_lo - pos0), hi - b_lo, p_first - b_lo)
-                            }
-                        };
-                        [q as i64, n as i64, a0, a_len, b0, b_len, da, db]
+                    Some(p) => {
+                        let plen = p.len as i64;
+                        let (a_lo, a_hi) = (lo.min(plen), hi.min(plen));
+                        let (b_lo, b_hi) = (lo.max(s.pos0 as i64), hi);
+                        let b_row0 = s.start as i64 - s.pos0 as i64;
+                        let (a_lo, a_hi) = if a_hi > a_lo { (a_lo, a_hi) } else { (0, 0) };
+                        let (b_lo, b_hi) = if b_hi > b_lo { (b_lo, b_hi) } else { (0, 0) };
+                        [q as i64, n as i64, p_first, p.start as i64, a_lo, a_hi, b_row0, b_lo, b_hi, sb]
                     }
                 };
                 items.push(item.map(|v| v as i32));
                 q += n;
             }
         }
-        items.sort_by_key(|w| std::cmp::Reverse(w[3] + w[5]));
+        items.sort_by_key(|w| std::cmp::Reverse((w[5] - w[4]) + (w[8] - w[7])));
         G4AttnPlan { work: items.into_iter().flatten().collect() }
     }
 }
@@ -942,7 +1055,7 @@ impl G4AttnTiles {
     pub fn for_head_dim(head_dim: usize, g: usize) -> Self {
         let bm = (32 / g).max(1);
         let d_split = if head_dim >= 512 { 2 } else { 1 };
-        G4AttnTiles { bm, bn: 32, latency: 2, p_split: 3, d_split, warps: 4 }
+        G4AttnTiles { bm, bn: 32, latency: 2, p_split: 1, d_split, warps: 4 }
     }
 }
 
@@ -959,6 +1072,7 @@ pub struct G4AttnArgs {
     pub kv_heads: usize,
     pub head_dim: usize,
     pub scale: f32,
+    pub causal: bool,
     pub window: i32,
 }
 
@@ -973,6 +1087,8 @@ pub unsafe fn g4_attn(a: G4AttnArgs, tiles: G4AttnTiles) -> Result<impl GraphNod
     ensure!(g.is_power_of_two() && tiles.bm.is_power_of_two() && (tiles.bm * g) >= 16,
             "g4_attn: bm {} x g {g} must be a power of two >= 16", tiles.bm);
     ensure!(a.head_dim.is_power_of_two() && a.head_dim % tiles.d_split == 0, "head_dim {}", a.head_dim);
+    ensure!(SDPA_FLASH_BLOCK % tiles.bn == 0 && SDPA_EFFICIENT_BLOCK % tiles.bn == 0, "g4_attn: bn {} must divide the \
+             SDPA key blocks", tiles.bn);
     let generics = vec![
         tiles.bm.to_string(),
         tiles.bn.to_string(),
@@ -989,7 +1105,7 @@ pub unsafe fn g4_attn(a: G4AttnArgs, tiles: G4AttnTiles) -> Result<impl GraphNod
     if tiles.warps > 0 {
         opts = opts.num_worker_warps_per_cta(tiles.warps as i32);
     }
-    Ok(unsafe { attn_kernels::g4_attn(a.out, a.q, a.k, a.v, a.work, a.num_items as i32, a.scale, a.window) }
+    Ok(unsafe { attn_kernels::g4_attn(a.out, a.q, a.k, a.v, a.work, a.num_items as i32, a.scale, a.causal as i32, a.window) }
         .generics(generics)
         .compile_options(opts)
         .grid((a.num_items.max(1) as u32, a.kv_heads as u32, tiles.d_split as u32)))
@@ -1142,6 +1258,18 @@ pub fn scale_rows<'a>(out: &'a Tensor<bf16>, x: &'a Tensor<bf16>, s: f32, rows: 
     Ok(unsafe { kernels::g4_scale_rows(out, x, s) }.generics(vec![np2(n).to_string()]).grid((rows.max(1) as u32, 1, 1)))
 }
 
+/// `out [rows, K] = dequant(q [rows, K/2], s [rows, K/16], gs)` ([`kernels::g4_dequant_nvfp4`]).
+pub fn dequant_nvfp4<'a>(out: &'a Tensor<bf16>, q: &'a Tensor<f4e2m1fnx2>, s: &'a Tensor<f8e4m3fn>, gs: f32, rows: usize)
+    -> Result<impl GraphNode + 'a> {
+    let (_, k) = rows_cols(out)?;
+    ensure!(k % 32 == 0 && rows_cols(q)?.1 * 2 == k && rows_cols(s)?.1 * 16 == k, "dequant_nvfp4 {:?} {:?} {:?}",
+            out.shape(), q.shape(), s.shape());
+    let np = np2(k);
+    Ok(unsafe { kernels::g4_dequant_nvfp4(out, q, s, gs) }
+        .generics(vec![np.to_string(), (np / 2).to_string(), (np / 16).to_string()])
+        .grid((rows.max(1) as u32, 1, 1)))
+}
+
 pub fn softcap<'a>(out: &'a Tensor<f32>, x: &'a Tensor<f32>, cap: f32, rows: usize) -> Result<impl GraphNode + 'a> {
     let (_, n) = rows_cols(x)?;
     Ok(unsafe { kernels::g4_softcap(out, x, cap) }.generics(vec![np2(n).to_string()]).grid((rows.max(1) as u32, 1, 1)))
@@ -1159,16 +1287,19 @@ mod tests {
         let seg_of = |row: usize| b.segments.iter().position(|s| (s.start as usize) <= row && row < s.end() as usize).unwrap();
         let mut seen = vec![0; b.num_tokens()];
         for w in plan.work.chunks(G4_WORK_FIELDS) {
-            let [q0, n, a0, alen, b0, blen, da, db] = *w else { unreachable!() };
+            let [q0, n, qp0, a_row0, a_lo, a_hi, b_row0, b_lo, b_hi, sb] = *w else { unreachable!() };
+            assert!(sb == SDPA_FLASH_BLOCK as i32 || sb == SDPA_EFFICIENT_BLOCK as i32);
+            assert!(a_hi <= b_lo || b_hi <= b_lo, "ranges overlap: {w:?}");
             for i in 0..n {
                 let row = (q0 + i) as usize;
+                assert_eq!(pos[row] as i32, qp0 + i, "row {row} position");
                 seen[row] += 1;
+                let qp = qp0 + i;
                 let mut got = Vec::new();
-                for (r0, rl, d) in [(a0, alen, da), (b0, blen, db)] {
-                    for j in 0..rl {
-                        let rel = j - i;
-                        if rel <= d && rel > d - mask.window() {
-                            got.push((r0 + j) as usize);
+                for (row0, lo, hi) in [(a_row0, a_lo, a_hi), (b_row0, b_lo, b_hi)] {
+                    for kp in lo..hi {
+                        if (!mask.causal() || kp <= qp) && kp > qp - mask.window() {
+                            got.push((row0 + kp) as usize);
                         }
                     }
                 }

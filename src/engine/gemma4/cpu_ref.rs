@@ -383,6 +383,8 @@ pub struct Layout {
     pub pos: Vec<u32>,
     pub is_prefix: Vec<bool>,
     pub req: Vec<usize>,
+    /// Length of the row's request prefix.
+    pub plen: Vec<u32>,
 }
 
 impl Layout {
@@ -391,15 +393,18 @@ impl Layout {
         let mut pos = Vec::new();
         let mut is_prefix = Vec::new();
         let mut req = Vec::new();
+        let mut plen = Vec::new();
         for (i, s) in b.segments.iter().enumerate() {
+            let r = if s.is_prefix() { i } else { s.parent as usize };
             for j in 0..s.len {
                 seg.push(i);
                 pos.push(s.pos0 + j);
                 is_prefix.push(s.is_prefix());
-                req.push(if s.is_prefix() { i } else { s.parent as usize });
+                req.push(r);
+                plen.push(b.segments[r].len);
             }
         }
-        Layout { seg, pos, is_prefix, req }
+        Layout { seg, pos, is_prefix, req, plen }
     }
 
     /// Is key row `k` visible to query row `q`?
@@ -420,33 +425,59 @@ impl Layout {
     }
 }
 
-/// Attention of `q [T, hq·d]` over `k`, `v [T, hk·d]` (scale `scale`), fp64 softmax, bf16 output `[T, hq·d]`.
+/// Attention of `q [T, hq·d]` over `k`, `v [T, hk·d]` (scale `scale`), bf16 output `[T, hq·d]`, with the numerics of
+/// the reference's SDPA kernels (`crate::kernels::gemma4::G4AttnPlan`): keys in blocks of `sb` positions (64 for a
+/// sliding layer's prefix row whose prefix fits the window, FlashAttention; else 128, the memory-efficient kernel),
+/// per block the running maximum `m` (of `s · log2 e`), `p = exp2(s · log2 e - m)` in f32, the row sum of the f32
+/// `p`, P·V with `p` rounded to bf16, the accumulator rescaled per block; the output divided by the sum.
 #[allow(clippy::too_many_arguments)]
 pub fn attention(q: &[f32], k: &[f32], v: &[f32], t: usize, hq: usize, hk: usize, d: usize, scale: f32, lay: &Layout,
                  mask: Mask) -> Vec<f32> {
+    const L2E: f32 = std::f32::consts::LOG2_E;
     let g = hq / hk;
     let mut out = vec![0f32; t * hq * d];
     out.par_chunks_mut(hq * d).enumerate().for_each(|(r, o)| {
-        let keys: Vec<usize> = (0..t).filter(|&kr| lay.visible(r, kr, mask)).collect();
+        let mut keys: Vec<usize> = (0..t).filter(|&kr| lay.visible(r, kr, mask)).collect();
+        keys.sort_by_key(|&kr| lay.pos[kr]);
+        let sb = match mask {
+            Mask::Sliding(w) if lay.is_prefix[r] && lay.plen[r] as usize <= w => 64u32,
+            _ => 128u32,
+        };
+        let sl = scale * L2E;
         for h in 0..hq {
             let kh = h / g;
             let qv = &q[r * hq * d + h * d..r * hq * d + (h + 1) * d];
-            let sc: Vec<f64> = keys
+            let sc: Vec<f32> = keys
                 .iter()
                 .map(|&kr| {
                     let kv = &k[kr * hk * d + kh * d..kr * hk * d + (kh + 1) * d];
-                    qv.iter().zip(kv).map(|(a, b)| *a as f64 * *b as f64).sum::<f64>() * scale as f64
+                    qv.iter().zip(kv).map(|(a, b)| *a as f64 * *b as f64).sum::<f64>() as f32
                 })
                 .collect();
-            let m = sc.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-            let e: Vec<f64> = sc.iter().map(|s| (s - m).exp()).collect();
-            let z: f64 = e.iter().sum();
-            for j in 0..d {
-                let mut acc = 0f64;
-                for (i, &kr) in keys.iter().enumerate() {
-                    acc += e[i] * v[kr * hk * d + kh * d + j] as f64;
+            let (mut m, mut l) = (-1.0e30f32, 0f32);
+            let mut acc = vec![0f32; d];
+            let mut i = 0;
+            while i < keys.len() {
+                let blk = lay.pos[keys[i]] / sb;
+                let mut e = i;
+                while e < keys.len() && lay.pos[keys[e]] / sb == blk {
+                    e += 1;
                 }
-                o[h * d + j] = bf((acc / z) as f32);
+                let m_blk = sc[i..e].iter().cloned().fold(-1.0e30f32, f32::max);
+                let m_new = m.max(m_blk * sl);
+                let alpha = (m - m_new).exp2();
+                let p: Vec<f32> = sc[i..e].iter().map(|&x| (x * sl - m_new).exp2()).collect();
+                let l_blk: f32 = p.iter().sum();
+                l = l * alpha + l_blk;
+                for j in 0..d {
+                    let pv: f64 = p.iter().zip(&keys[i..e]).map(|(pp, &kr)| bf(*pp) as f64 * v[kr * hk * d + kh * d + j] as f64).sum();
+                    acc[j] = (acc[j] as f64 * alpha as f64 + pv as f32 as f64) as f32;
+                }
+                m = m_new;
+                i = e;
+            }
+            for j in 0..d {
+                o[h * d + j] = bf(acc[j] / l);
             }
         }
     });
@@ -503,7 +534,8 @@ impl<'a> Stages<'a> {
     /// `bf16(embed[ids] · bf16(sqrt(H)))`.
     pub fn embed(&self, batch: &DecisionBatch) -> Result<Vec<f32>> {
         let scale = self.cfg.embed_scale();
-        Ok(self.src.rows(&format!("{LM}.embed_tokens.weight"), &batch.token_ids)?.into_iter().map(|v| bf(v * scale)).collect())
+        let ids = self.cfg.text_only_ids(&batch.token_ids).unwrap_or_else(|| batch.token_ids.clone());
+        Ok(self.src.rows(&format!("{LM}.embed_tokens.weight"), &ids)?.into_iter().map(|v| bf(v * scale)).collect())
     }
 
     /// `x + post_attention_layernorm(attention(input_layernorm(x)))`.

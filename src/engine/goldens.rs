@@ -177,6 +177,23 @@ impl SafeTensors {
         Ok(b.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect())
     }
 
+    /// A bf16 tensor widened to f32.
+    pub fn bf16(&self, name: &str) -> Result<Vec<f32>> {
+        let (dt, _, b) = self.tensors.get(name).with_context(|| format!("no tensor {name}"))?;
+        ensure!(dt == "BF16", "{name} is {dt}");
+        Ok(b.chunks_exact(2).map(|c| half::bf16::from_bits(u16::from_le_bytes([c[0], c[1]])).to_f32()).collect())
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.tensors.keys().map(String::as_str)
+    }
+
+    pub fn i32(&self, name: &str) -> Result<Vec<i32>> {
+        let (dt, _, b) = self.tensors.get(name).with_context(|| format!("no tensor {name}"))?;
+        ensure!(dt == "I32", "{name} is {dt}");
+        Ok(b.chunks_exact(4).map(|c| i32::from_le_bytes(c.try_into().unwrap())).collect())
+    }
+
     pub fn i64(&self, name: &str) -> Result<Vec<i64>> {
         let (dt, _, b) = self.tensors.get(name).with_context(|| format!("no tensor {name}"))?;
         ensure!(dt == "I64", "{name} is {dt}");

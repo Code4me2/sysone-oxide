@@ -7,8 +7,8 @@
 //! independent implementations therefore drift apart over layers even when both are right, so the engine is checked
 //! **stage by stage with teacher forcing**: every CPU stage (attention block, dense gate/up, dense down, MoE, layer
 //! end, readout) is computed from the GPU's own input to that stage (debug taps) and compared tightly with the GPU's
-//! output of that stage, with the CPU's NVFP4 GEMMs in the kernels' numerics (exact block-scaled products,
-//! `Stages::exact`) so that a stage's quantizers see the same inputs on both sides. The end-to-end distance is
+//! output of that stage, with the CPU's NVFP4 GEMMs in the engine's numerics (QDQ products, or exact block-scaled products for
+//! `SYSONE_G4_FP4_GEMM=fp4`, `Stages::exact`) so that a stage's quantizers see the same inputs on both sides. The end-to-end distance is
 //! reported next to the CPU reference's own distance under a one-ulp input perturbation.
 //!
 //! - `tiny_stages_match_cpu_reference`, `tiny_end_to_end_within_noise`: the above on the tiny model (block-bidirectional
@@ -27,6 +27,7 @@ use sysone::contract::{DecisionBatch, DecisionEngine, MAX_SLOTS};
 use sysone::engine::gemma4::config::Gemma4Config;
 use sysone::engine::gemma4::cpu_ref::{self, G4Source};
 use sysone::engine::gemma4::engine::Gemma4Engine;
+use sysone::engine::gemma4::kernels::Nvfp4Numerics;
 use sysone::engine::gemma4::testmodel::{self, TinySpec};
 use sysone::engine::gpu::EngineOptions;
 
@@ -132,8 +133,9 @@ fn check_stages(st: &cpu_ref::Stages, tap: &dyn Fn(&str) -> Vec<f32>, b: &Decisi
 
 fn assert_stages(res: &[(String, f32, f32)]) {
     for (name, mx, p90) in res {
-        // With the GPU's NVFP4 numerics on the CPU (`Stages::exact`) every stage agrees to about one bf16 ulp of the
-        // row maximum (attention: fp32 vs f64 softmax and sums). The MoE also routes inside the stage: a router
+        // With the GPU's NVFP4 numerics on the CPU (`Stages::exact` for `fp4`, the QDQ products for `qdq`) every
+        // stage agrees to about one bf16 ulp of the row maximum (attention: both round P to bf16 per key block, so a
+        // last-bit difference in a score can move one P by 2^-8). The MoE also routes inside the stage: a router
         // logit one bf16 ulp apart can swap a token's 8th expert, so only its p90 is bounded.
         let (lim_max, lim_p90) = match name.as_str() {
             "moe" => (f32::INFINITY, 2f32.powi(-7)),
@@ -162,7 +164,7 @@ fn tiny_stages_match_cpu_reference() {
         let b = batch(&mut rng, spec.vocab as u32, &[(60usize, &[5usize, 17, 1][..]), (7, &[30][..]), (150, &[3, 40][..])], 26);
         let gpu = e.run(&b).unwrap();
         let mut st = cpu_ref::Stages::new(&cfg, &src, &b);
-        st.exact = true;
+        st.exact = e.numerics() == Nvfp4Numerics::Fp4;
         println!("tiny[{name}] {} tokens, {} answers:", b.num_tokens(), b.num_branches());
         let t = b.num_tokens();
         let res = check_stages(&st, &|n: &str| e.read_tap(n, t).unwrap(), &b, &layers);
@@ -357,7 +359,9 @@ fn real_checkpoint_cpu_reference() {
     let src = G4Source::open(&dir).unwrap();
     let b = real_batch();
     let mut st = cpu_ref::Stages::new(&cfg, &src, &b);
-    st.exact = true;
+    // The NVFP4 numerics the GPU ran with (the same `SYSONE_G4_FP4_GEMM` as `real_checkpoint_loads`).
+    let exact = Nvfp4Numerics::from_env().unwrap() == Nvfp4Numerics::Fp4;
+    st.exact = exact;
     let tap = |n: &str| -> Vec<f32> {
         std::fs::read(out.join(format!("{n}.f32"))).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
     };
@@ -374,7 +378,7 @@ fn real_checkpoint_cpu_reference() {
     let t1 = std::time::Instant::now();
     let cpu = cpu_ref::forward(&cfg, &src, &b, &fe.slot_ids, false).unwrap();
     let noisy = cpu_ref::forward_with(&cfg, &src, &b, &fe.slot_ids, false, true, false).unwrap();
-    let ex = cpu_ref::forward_with(&cfg, &src, &b, &fe.slot_ids, false, false, true).unwrap();
+    let ex = cpu_ref::forward_with(&cfg, &src, &b, &fe.slot_ids, false, false, exact).unwrap();
     let (el, ep, etop) = diff(&gpu, &ex.logits, fe.slot_ids.len());
     println!("  end to end vs the CPU reference with the kernels' NVFP4 numerics: max |dlogit| {el:.3}, max |dp| {ep:.4}, \
               top-1 changes {etop}");
@@ -393,7 +397,7 @@ fn real_checkpoint_cpu_reference() {
         let pg: Vec<f32> = serde_json::from_slice(&bytes).unwrap();
         let cpu = cpu_ref::forward(&cfg, &src, &pb, &fe.slot_ids, false).unwrap();
         let noisy = cpu_ref::forward_with(&cfg, &src, &pb, &fe.slot_ids, false, true, false).unwrap();
-        let ex = cpu_ref::forward_with(&cfg, &src, &pb, &fe.slot_ids, false, false, true).unwrap();
+        let ex = cpu_ref::forward_with(&cfg, &src, &pb, &fe.slot_ids, false, false, exact).unwrap();
         // Over each branch's own slots only (the probabilities qev reports).
         let (mut dpg, mut dpn, mut dpe) = (0f64, 0f64, 0f64);
         let mut tops = (0, 0, 0);

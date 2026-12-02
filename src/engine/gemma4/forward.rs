@@ -27,7 +27,8 @@ pub struct G4Forward {
     pub logits: ValueId,
     pub n_slots: usize,
     /// Debug taps, `[T, hidden]` bf16: the residual stream after layer `i` (`layer{i}`), and with `taps.sublayers`
-    /// after its attention (`mid{i}`), its dense MLP output (`mlp{i}`) and its MoE output (`moe{i}`).
+    /// after its attention (`mid{i}`), its dense MLP output (`mlp{i}`) and its MoE output (`moe{i}`); with `taps.norm`
+    /// the final norm over every row (`norm`).
     pub taps: Vec<(String, ValueId)>,
 }
 
@@ -120,6 +121,13 @@ pub fn build(cfg: &Gemma4Config, w: &Gemma4Weights, n_slots: usize, taps: &Taps)
         if taps.layers.contains(&i) {
             tap(&mut g, format!("layer{i}"), x);
         }
+    }
+    if taps.norm {
+        // The final norm over every row (debug only; the readout norms the answer rows alone).
+        let nt = g.value(bf, vec![tok, fx(h)]);
+        g.push(GraphOp::G4(G4Op::RmsNorm { x: x.into(), w: WeightRef::FinalNorm, out: nt }));
+        g.outputs.push(nt);
+        out_taps.push(("norm".to_string(), nt));
     }
     let ans = Dim::Answers;
     let xa = g.value(bf, vec![ans, fx(h)]);

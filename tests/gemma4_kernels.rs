@@ -5,7 +5,7 @@
 //! Elementwise kernels must agree within one bf16 ulp on every output (the only expected differences are the order
 //! of the fp32 sum of squares and `rsqrt` vs the reference's `pow(·, -0.5)`, which move a few roundings by one ulp);
 //! the fraction of outputs off by one ulp is printed and bounded. NVFP4 outputs are compared byte for byte where the
-//! bf16 input row of the quantizer agrees. Attention is compared against an f64 reference with the masks built from
+//! bf16 input row of the quantizer agrees. Attention is compared against the CPU reference (SDPA block numerics) with the masks built from
 //! the packed tree directly (not from the work list).
 //!
 //! Run: `scripts/gpu.sh cargo test --release --test gemma4_kernels -- --nocapture --test-threads 1`
@@ -370,7 +370,7 @@ fn tree() -> DecisionBatch {
 }
 
 #[test]
-fn attention_matches_f64_reference_for_every_mask() {
+fn attention_matches_cpu_reference_for_every_mask() {
     let s = stream();
     let mut rng = Rng(19);
     let b = tree();
@@ -379,6 +379,7 @@ fn attention_matches_f64_reference_for_every_mask() {
     for &(hq, hk, d, mask) in &[
         (16usize, 8usize, 256usize, G4Mask::Sliding(32)),
         (16, 8, 256, G4Mask::Sliding(1)),
+        (16, 8, 256, G4Mask::Sliding(160)),
         (16, 2, 512, G4Mask::BlockBidirectional),
         (16, 2, 512, G4Mask::Causal),
         (4, 2, 256, G4Mask::Sliding(24)),
@@ -406,6 +407,7 @@ fn attention_matches_f64_reference_for_every_mask() {
             kv_heads: hk,
             head_dim: d,
             scale: 1.0,
+            causal: mask.causal(),
             window: mask.window(),
         };
         unsafe { gk::g4_attn(args, tiles).unwrap().sync_on(&s).unwrap() };
@@ -419,7 +421,13 @@ fn attention_matches_f64_reference_for_every_mask() {
         let got = host_bf(&o);
         let (_, f) = compare(&name, &got, &want);
         assert!(f < 0.01, "{mask:?}");
-        assert_eq!(violations(&name, &got, &want, d, 2f32.powi(-12)), 0, "{mask:?}");
+        // P enters the P·V MMA rounded to bf16 (the reference's SDPA numerics): where the GPU's f32 score differs from
+        // the CPU's in the last bit, one p can round to the neighbouring bf16 value (2^-8 of p). Such outputs are
+        // rare (at most 1e-4 of them) and stay within 2^-6 of the row maximum; every other output is within one
+        // bf16 ulp + 2^-12 of the row maximum.
+        let tight = violations(&name, &got, &want, d, 2f32.powi(-12));
+        assert!(tight as f64 <= 1e-4 * got.len() as f64, "{mask:?}: {tight} outputs over the tight bound");
+        assert_eq!(violations(&name, &got, &want, d, 2f32.powi(-6)), 0, "{mask:?}");
     }
 }
 
@@ -450,7 +458,8 @@ fn attention_branch_alone_is_bit_identical() {
             let work = up(plan.work.clone(), &[plan.work.len()]);
             let args = G4AttnArgs { out: o.device_pointer(), q: qd.device_pointer(), k: kd.device_pointer(),
                                     v: vd.device_pointer(), work: work.device_pointer(), num_items: items, heads: hq,
-                                    kv_heads: hk, head_dim: d, scale: 1.0, window: mask.window() };
+                                    kv_heads: hk, head_dim: d, scale: 1.0, causal: mask.causal(),
+                                    window: mask.window() };
             unsafe { gk::g4_attn(args, tiles).unwrap().sync_on(&s).unwrap() };
             host_bf(&o)
         };
@@ -532,4 +541,44 @@ fn nvfp4_gemm_tiles_for_gemma4_shapes() {
         }
     }
     assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// The QDQ GEMM path's dequantization ([`gk::dequant_nvfp4`]) against compressed-tensors' `_dequantize` as ported in
+/// the CPU reference: weights (random nibbles and scales, every e4m3 code but NaN) and quantized activations
+/// (`quantize_row`'s QDQ values), byte for byte, at the column counts of the Gemma 4 projections.
+#[test]
+fn dequant_matches_compressed_tensors() {
+    let s = stream();
+    let mut rng = Rng(31);
+    for &(rows, k) in &[(7usize, 2816usize), (5, 704), (3, 2112), (2, 64)] {
+        let wp: Vec<u8> = (0..rows * k / 2).map(|_| (rng.next() & 0xff) as u8).collect();
+        let ws: Vec<u8> = (0..rows * k / 16).map(|_| { let b = (rng.next() & 0xff) as u8; if b & 0x7f == 0x7f { 0x38 } else { b } }).collect();
+        for gs in [1.0f32, 376.0, 5.8125, 652.3] {
+            let want = cr::dequant_weight(&wp, &ws, gs, rows, k);
+            let o = zeros::<bf16>(&[rows, k]);
+            let pt = up(wp.iter().map(|&b| f4e2m1fnx2::from_bits(b)).collect::<Vec<_>>(), &[rows, k / 2]);
+            let st = up(ws.iter().map(|&b| f8e4m3fn(b)).collect::<Vec<_>>(), &[rows, k / 16]);
+            gk::dequant_nvfp4(&o, &pt, &st, gs, rows).unwrap().sync_on(&s).unwrap();
+            let got = host_bf(&o);
+            let bad = got.iter().zip(&want).filter(|(a, b)| a.to_bits() != b.to_bits() && !(**a == 0.0 && **b == 0.0)).count();
+            assert_eq!(bad, 0, "weights [{rows}x{k}] gs {gs}: {bad} values differ");
+        }
+        let x = rng.rows(rows, k, 1.0);
+        let igs = 63.0f32;
+        let (mut xq, mut xs, mut xdq) = (Vec::new(), Vec::new(), Vec::new());
+        for r in 0..rows {
+            let (p, sc, dq) = cr::quantize_row(&x[r * k..(r + 1) * k], igs);
+            xq.extend(p);
+            xs.extend(sc);
+            xdq.extend(dq);
+        }
+        let o = zeros::<bf16>(&[rows, k]);
+        let pt = up(xq.iter().map(|&b| f4e2m1fnx2::from_bits(b)).collect::<Vec<_>>(), &[rows, k / 2]);
+        let st = up(xs.iter().map(|&b| f8e4m3fn(b)).collect::<Vec<_>>(), &[rows, k / 16]);
+        gk::dequant_nvfp4(&o, &pt, &st, igs, rows).unwrap().sync_on(&s).unwrap();
+        let got = host_bf(&o);
+        let bad = got.iter().zip(&xdq).filter(|(a, b)| a != b).count();
+        assert_eq!(bad, 0, "activations [{rows}x{k}]: {bad} values differ from the QDQ values");
+        println!("dequant_nvfp4 [{rows}x{k}]: weights (4 global scales) and activations byte-identical");
+    }
 }

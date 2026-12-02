@@ -10,10 +10,19 @@
 //! its expert (fixed tiles, row-independent GEMM), so a branch's result does not depend on its batch. The host
 //! synchronization makes the forward eager-only (no CUDA graph); G1 replaces this with device-side grouping.
 //!
+//! **NVFP4 GEMM numerics** ([`Nvfp4Numerics`], `SYSONE_G4_FP4_GEMM`). `qdq` (the default): the QDQ reference's
+//! arithmetic (compressed-tensors `run_compressed=False`, docs/R1.md): the activation rows and the weight are each
+//! dequantized to bf16 (`bf16(e2m1 · (s8 / global_scale))`, [`gk::dequant_nvfp4`]; the weight per call, into a
+//! scratch) and multiplied by a bf16 cuBLAS GEMM with fp32 accumulation and one pinned algorithm per weight shape
+//! (row-independent, so batch-invariant). `fp4`: the block-scaled FP4 MMA (cuTile `Raw`), every product exact and
+//! one `1/(igs·wgs)` epilogue scale; faster, but each operand differs from the reference's bf16-rounded one by up
+//! to 2^-9, which FP4 activation rounding amplifies (docs/G0.md).
+//!
 //! Only the batch's real token rows are routed (the bucket's padding rows are skipped; their MoE output rows keep
 //! stale values that no real row reads).
 
 use crate::contract::DecisionBatch;
+use crate::engine::gemm::{Blas, GemmMode};
 use crate::engine::gemma4::config::{G4LayerType, Gemma4Config};
 use crate::engine::gemma4::ops::G4Op;
 use crate::engine::graph::tensor::{DevTensor, GraphDType};
@@ -149,8 +158,47 @@ impl MoeScratch {
     }
 }
 
+/// How the NVFP4 projections multiply (module docs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Nvfp4Numerics {
+    /// The QDQ reference's: bf16-dequantized operands, bf16 GEMM (the default).
+    Qdq,
+    /// The block-scaled FP4 MMA.
+    Fp4,
+}
+
+impl Nvfp4Numerics {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Qdq => "qdq",
+            Self::Fp4 => "fp4",
+        }
+    }
+
+    /// `$SYSONE_G4_FP4_GEMM` (`qdq` or `fp4`), default `qdq`.
+    pub fn from_env() -> Result<Self> {
+        match std::env::var("SYSONE_G4_FP4_GEMM").as_deref() {
+            Err(_) | Ok("") | Ok("qdq") => Ok(Self::Qdq),
+            Ok("fp4") => Ok(Self::Fp4),
+            Ok(other) => bail!("SYSONE_G4_FP4_GEMM={other:?}: expected qdq or fp4"),
+        }
+    }
+}
+
+/// Scratch of the QDQ GEMMs: the dequantized activation rows and weight of one call.
+struct QdqScratch {
+    x: DevTensor,
+    w: DevTensor,
+}
+
+struct Qdq {
+    blas: Blas,
+    scratch: Mutex<QdqScratch>,
+}
+
 pub struct G4Kernels {
     cfg: Gemma4Config,
+    qdq: Option<Qdq>,
     eps: f32,
     inv_freq_sliding: DevTensor,
     inv_freq_full: DevTensor,
@@ -171,8 +219,21 @@ unsafe impl Send for G4Kernels {}
 unsafe impl Sync for G4Kernels {}
 
 impl G4Kernels {
-    pub fn new(stream: &Arc<Stream>, cfg: &Gemma4Config, max_tokens: usize) -> Result<Self> {
+    pub fn new(stream: &Arc<Stream>, cfg: &Gemma4Config, max_tokens: usize, numerics: Nvfp4Numerics) -> Result<Self> {
         let t = &cfg.text_config;
+        let qdq = match numerics {
+            Nvfp4Numerics::Fp4 => None,
+            Nvfp4Numerics::Qdq => {
+                let (kmax, wmax) = Self::qdq_dims(cfg);
+                Some(Qdq {
+                    blas: Blas::with_mode(stream, GemmMode::Pinned)?,
+                    scratch: Mutex::new(QdqScratch {
+                        x: DevTensor::zeros(stream, GraphDType::BF16, &[max_tokens.max(1) * kmax])?,
+                        w: DevTensor::zeros(stream, GraphDType::BF16, &[wmax])?,
+                    }),
+                })
+            }
+        };
         let up_f32 = |v: Vec<f32>| -> Result<DevTensor> {
             let d = DevTensor::alloc(stream.context(), GraphDType::F32, &[v.len()])?;
             d.copy_from_host(stream, &v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>())?;
@@ -193,17 +254,35 @@ impl G4Kernels {
             real_tokens: AtomicUsize::new(0),
             sms: stream.context().multiprocessor_count()? as usize,
             cfg: cfg.clone(),
+            qdq,
         })
     }
 
-    /// Device bytes of the MoE scratch for an engine whose largest bucket has `max_tokens` tokens.
-    pub fn scratch_bytes_for(cfg: &Gemma4Config, max_tokens: usize) -> usize {
+    /// The largest `K` and `N·K` of the NVFP4 projections (dense gate/up and down, expert gate/up and down).
+    fn qdq_dims(cfg: &Gemma4Config) -> (usize, usize) {
         let t = &cfg.text_config;
-        MoeScratch::bytes_for(max_tokens * t.top_k_experts, t.hidden_size, t.moe_intermediate_size)
+        let (h, i, mi) = (t.hidden_size, t.intermediate_size, t.moe_intermediate_size);
+        (h.max(i).max(mi), (2 * i * h).max(h * i).max(2 * mi * h).max(h * mi))
+    }
+
+    pub fn numerics(&self) -> Nvfp4Numerics {
+        if self.qdq.is_some() { Nvfp4Numerics::Qdq } else { Nvfp4Numerics::Fp4 }
+    }
+
+    /// Device bytes of the MoE scratch for an engine whose largest bucket has `max_tokens` tokens.
+    pub fn scratch_bytes_for(cfg: &Gemma4Config, max_tokens: usize, numerics: Nvfp4Numerics) -> usize {
+        let t = &cfg.text_config;
+        let (kmax, wmax) = Self::qdq_dims(cfg);
+        let qdq = match numerics {
+            Nvfp4Numerics::Qdq => 2 * (max_tokens.max(1) * kmax + wmax),
+            Nvfp4Numerics::Fp4 => 0,
+        };
+        MoeScratch::bytes_for(max_tokens * t.top_k_experts, t.hidden_size, t.moe_intermediate_size) + qdq
     }
 
     pub fn scratch_bytes(&self) -> usize {
-        self.moe.lock().map(|m| m.bytes()).unwrap_or(0)
+        let qdq = self.qdq.as_ref().and_then(|q| q.scratch.lock().ok().map(|s| s.x.bytes() + s.w.bytes())).unwrap_or(0);
+        self.moe.lock().map(|m| m.bytes()).unwrap_or(0) + qdq
     }
 
     /// Allocate `b`'s work lists (idempotent).
@@ -247,11 +326,14 @@ impl G4Kernels {
             .iter()
             .map(|p| Ok((p.rows, p.w_gs.context("NVFP4 part without weight_global_scale")?)))
             .collect::<Result<_>>()?;
-        let alpha = RawAlpha::for_parts(*a_gs, &parts)?;
-        let tiles = gemm_tiles(w.out_features(), w.in_features(), alpha.split_n)?;
         if q.rows() == 0 {
             return Ok(());
         }
+        if let Some(qdq) = &self.qdq {
+            return Self::gemm_qdq(qdq, cx, q, s, packed, scales, &parts, *a_gs, w.in_features(), out);
+        }
+        let alpha = RawAlpha::for_parts(*a_gs, &parts)?;
+        let tiles = gemm_tiles(w.out_features(), w.in_features(), alpha.split_n)?;
         unsafe {
             let (x, xs) = (Arc::new(q.tile::<f4e2m1fnx2>()?), Arc::new(s.tile::<f8e4m3fn>()?));
             let (wp, ws) = (Arc::new(packed.tile::<f4e2m1fnx2>()?), Arc::new(scales.tile::<f8e4m3fn>()?));
@@ -261,6 +343,33 @@ impl G4Kernels {
                 .map(|_| ())
                 .map_err(launch_err("gemm_nvfp4"))
         }
+    }
+
+    /// The QDQ reference's product (module docs): dequantize the activation rows and the weight (per part, with its
+    /// own `weight_global_scale`) to bf16, then one pinned bf16 GEMM.
+    #[allow(clippy::too_many_arguments)]
+    fn gemm_qdq(qdq: &Qdq, cx: &Launch, q: &DevTensor, s: &DevTensor, packed: &DevTensor, scales: &DevTensor,
+                parts: &[(usize, f32)], a_gs: f32, k: usize, out: &DevTensor) -> Result<()> {
+        let (m, n) = (q.rows(), packed.rows());
+        let sc = qdq.scratch.lock().map_err(|_| anyhow!("QDQ scratch poisoned"))?;
+        ensure!(m * k <= sc.x.numel() && n * k <= sc.w.numel(), "QDQ GEMM [{m}x{k}]x[{n}x{k}] over the scratch");
+        let xd = DevTensor::new(sc.x.buf().clone(), sc.x.offset(), GraphDType::BF16, vec![m, k])?;
+        let wd = DevTensor::new(sc.w.buf().clone(), sc.w.offset(), GraphDType::BF16, vec![n, k])?;
+        unsafe {
+            let (o, qt, st) = (xd.tile::<bf16>()?, q.tile::<f4e2m1fnx2>()?, s.tile::<f8e4m3fn>()?);
+            gk::dequant_nvfp4(&o, &qt, &st, a_gs, m)?.execute(cx.exec).map_err(launch_err("g4_dequant_nvfp4 x"))?;
+        }
+        let mut r0 = 0;
+        for &(rows, wgs) in parts {
+            unsafe {
+                let o = wd.rows_view(r0, rows)?.tile::<bf16>()?;
+                let (pt, st) = (packed.rows_view(r0, rows)?.tile::<f4e2m1fnx2>()?, scales.rows_view(r0, rows)?.tile::<f8e4m3fn>()?);
+                gk::dequant_nvfp4(&o, &pt, &st, wgs, rows)?.execute(cx.exec).map_err(launch_err("g4_dequant_nvfp4 w"))?;
+            }
+            r0 += rows;
+        }
+        ensure!(r0 == n, "NVFP4 parts cover {r0} of {n} rows");
+        qdq.blas.gemm_bf16(cx.stream, &xd, &wd, out)
     }
 
     fn a_gs(cx: &Launch, w: WeightRef) -> Result<f32> {
@@ -472,6 +581,7 @@ impl Kernels for G4Kernels {
                     kv_heads: geo.kv_heads,
                     head_dim: geo.head_dim,
                     scale: 1.0,
+                    causal: mask.causal(),
                     window: mask.window(),
                 };
                 unsafe { gk::g4_attn(args, tiles)?.execute(cx.exec) }.map_err(launch_err("g4_attn"))?;

@@ -76,6 +76,8 @@ pub struct G4TextConfig {
     /// a config that carries its own.
     #[serde(default)]
     pub per_layer_config: Option<serde_json::Value>,
+    #[serde(default)]
+    pub pad_token_id: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -106,6 +108,14 @@ pub struct Gemma4Config {
     pub baseten_modeling_overrides: Option<G4Overrides>,
     #[serde(default)]
     pub quantization_config: Option<QuantizationConfig>,
+    /// Multimodal placeholder ids (`<|image|>`, `<|audio|>`, `<|video|>`). Served text-only, `Gemma4Model.forward`
+    /// replaces them with `text_config.pad_token_id` before the embedding (docs/R1.md).
+    #[serde(default)]
+    pub image_token_id: Option<u32>,
+    #[serde(default)]
+    pub audio_token_id: Option<u32>,
+    #[serde(default)]
+    pub video_token_id: Option<u32>,
 }
 
 /// Geometry of one attention layer (resolved from the config).
@@ -255,6 +265,19 @@ impl Gemma4Config {
         half::bf16::from_f32(s).to_f32()
     }
 
+    /// The token ids the text decoder embeds: every multimodal placeholder id (`image_token_id`, `audio_token_id`,
+    /// `video_token_id`) replaced by `text_config.pad_token_id` (default 0), as `Gemma4Model.forward` does for
+    /// text-only input. `None` when `ids` contains no placeholder (the common case: no copy).
+    pub fn text_only_ids(&self, ids: &[u32]) -> Option<Vec<u32>> {
+        let ph = [self.image_token_id, self.audio_token_id, self.video_token_id];
+        let is_ph = |t: &u32| ph.iter().any(|p| *p == Some(*t));
+        if !ids.iter().any(is_ph) {
+            return None;
+        }
+        let pad = self.text_config.pad_token_id.unwrap_or(0);
+        Some(ids.iter().map(|t| if is_ph(t) { pad } else { *t }).collect())
+    }
+
     /// The router's `hidden_size ** -0.5` (a Python float; multiplied in f32).
     pub fn router_root_scale(&self) -> f32 {
         (self.text_config.hidden_size as f64).powf(-0.5) as f32
@@ -296,7 +319,9 @@ pub(crate) mod tests {
                 "head_dim": 256, "n_slots": 256, "readout": "slot_lm"
             },
             "quantization_config": {"format": "nvfp4-pack-quantized"},
+            "image_token_id": 258880, "audio_token_id": 258881, "video_token_id": 258884,
             "text_config": {
+                "pad_token_id": 0,
                 "attention_bias": false, "attention_k_eq_v": true, "enable_moe_block": true,
                 "final_logit_softcapping": 30.0, "global_head_dim": 512, "head_dim": 256,
                 "hidden_activation": "gelu_pytorch_tanh", "hidden_size": 2816, "hidden_size_per_layer_input": 0,
@@ -341,6 +366,14 @@ pub(crate) mod tests {
         let f = c.inv_freq(G4LayerType::FullAttention);
         assert_eq!(bits(&f, &[0, 1, 5, 37, 63]), [0x3f800000, 0x3f728cf8, 0x3f437523, 0x3e0b0801, 0x3d08b588]);
         assert!(f[64..].iter().all(|&x| x == 0.0));
+    }
+
+    /// `<|image|>`, `<|audio|>`, `<|video|>` embed as `<pad>`; `<|image>` (255999) and `<|audio>` (256000) do not.
+    #[test]
+    fn placeholders_embed_as_pad() {
+        let c: Gemma4Config = serde_json::from_value(groundhog_json()).unwrap();
+        assert_eq!(c.text_only_ids(&[2, 255999, 256000, 105]), None);
+        assert_eq!(c.text_only_ids(&[2, 258880, 7, 258881, 258884, 258882]).unwrap(), [2, 0, 7, 0, 0, 258882]);
     }
 
     #[test]

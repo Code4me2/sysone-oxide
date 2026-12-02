@@ -10,7 +10,7 @@ use crate::engine::config::WeightFormat;
 use crate::engine::gemm::Blas;
 use crate::engine::gemma4::config::Gemma4Config;
 use crate::engine::gemma4::forward::{self, G4Forward};
-use crate::engine::gemma4::kernels::G4Kernels;
+use crate::engine::gemma4::kernels::{G4Kernels, Nvfp4Numerics};
 use crate::engine::gemma4::weights::Gemma4Weights;
 use crate::engine::gpu::{EngineOptions, ExecutionMode, StepInfo, device_memory, split_batch};
 use crate::engine::graph::tensor::GraphDType;
@@ -61,8 +61,8 @@ impl Gemma4Engine {
         ensure!(format == WeightFormat::Nvfp4, "gemma4: only the NVFP4 checkpoint is supported");
         ensure!(!slot_ids.is_empty() && slot_ids.len() <= MAX_SLOTS, "{} slot ids", slot_ids.len());
         ensure!(!opts.buckets.is_empty(), "no buckets");
-        ensure!(!opts.taps.norm && !opts.taps.answer_rows && opts.debug_permute_hidden.is_none(),
-                "gemma4: only per-layer (and sublayer) taps are supported");
+        ensure!(!opts.taps.answer_rows && opts.debug_permute_hidden.is_none(),
+                "gemma4: only per-layer (sublayer) and final-norm taps are supported");
         let ctx = Context::new(0)?;
         let (major, minor) = ctx.compute_capability()?;
         let arch = format!("sm_{major}{minor}");
@@ -79,7 +79,7 @@ impl Gemma4Engine {
         let plan = opts.bucket_plan(&opts.buckets)?;
         let largest = plan.largest();
         let graphs = BucketGraphs::new(&fwd.graph, plan, &stream)?;
-        let kernels = G4Kernels::new(&stream, &cfg, largest.tokens)?;
+        let kernels = G4Kernels::new(&stream, &cfg, largest.tokens, Nvfp4Numerics::from_env()?)?;
         let meta = MetaUploader::new(&stream, MetaShape { tokens: largest.tokens, segments: largest.segments,
                                                           answers: largest.answers })?;
         let host_logits = PinnedHostBuffer::zeroed(&ctx, largest.answers * slot_ids.len())?;
@@ -102,14 +102,15 @@ impl Gemma4Engine {
         };
         eprintln!(
             "sysone engine: gemma4 nvfp4 weights ({} NVFP4 projections): loaded {:.1} GiB in {:.1} s; arena {:.2} GiB \
-             (largest bucket {} tokens), MoE scratch {:.2} GiB; eager steps (host-synchronized MoE, no CUDA graphs); \
-             full attention {}",
+             (largest bucket {} tokens), MoE/QDQ scratch {:.2} GiB; NVFP4 GEMMs {}; eager steps (host-synchronized MoE, \
+             no CUDA graphs); full attention {}",
             e.load_report.nvfp4_projections,
             e.load_report.device_bytes as f64 / GIB,
             t0.elapsed().as_secs_f64(),
             e.graphs.arena.bytes() as f64 / GIB,
             largest.tokens,
             e.kernels.scratch_bytes() as f64 / GIB,
+            e.kernels.numerics().name(),
             if e.cfg.block_bidirectional() { "block-bidirectional" } else { "causal" }
         );
         if e.opts.warmup {
@@ -126,6 +127,11 @@ impl Gemma4Engine {
 
     pub fn device_name(&self) -> Result<String> {
         Ok(self.ctx.device_name()?)
+    }
+
+    /// How the NVFP4 projections multiply (`SYSONE_G4_FP4_GEMM`, default the QDQ reference's numerics).
+    pub fn numerics(&self) -> Nvfp4Numerics {
+        self.kernels.numerics()
     }
 
     pub fn memory(&self) -> Result<(usize, usize)> {
@@ -198,6 +204,16 @@ impl Gemma4Engine {
 
     /// One eager step in bucket `b`.
     pub fn step(&mut self, batch: &DecisionBatch, b: Bucket) -> Result<SlotLogits> {
+        // Text-only input: multimodal placeholder ids embed as the pad token (Gemma4Model.forward).
+        if let Some(ids) = self.cfg.text_only_ids(&batch.token_ids) {
+            let mut mapped = batch.clone();
+            mapped.token_ids = ids;
+            return self.step_mapped(&mapped, b);
+        }
+        self.step_mapped(batch, b)
+    }
+
+    fn step_mapped(&mut self, batch: &DecisionBatch, b: Bucket) -> Result<SlotLogits> {
         let q = batch.num_branches();
         ensure!(q <= b.answers, "{q} answers over the bucket's {}", b.answers);
         let shape = self.execution_shape(batch, b);
@@ -253,7 +269,7 @@ impl Gemma4Engine {
         self.executor(b, execution, None)?.value(v)?.rows_view(0, rows)?.to_host_bytes(&self.stream)
     }
 
-    /// A tap (`layer{i}`, `mid{i}`, `mlp{i}`, `moe{i}`) of the last step as f32 `[rows, hidden]`.
+    /// A tap (`layer{i}`, `mid{i}`, `mlp{i}`, `moe{i}`, `norm`) of the last step as f32 `[rows, hidden]`.
     pub fn read_tap(&self, name: &str, rows: usize) -> Result<Vec<f32>> {
         let v = self.fwd.taps.iter().find(|(n, _)| n == name).with_context(|| format!("no tap {name}"))?.1;
         ensure!(self.fwd.graph.spec(v).dtype == GraphDType::BF16, "tap {name} is not bf16");
@@ -262,6 +278,14 @@ impl Gemma4Engine {
 
     /// Run `batch` eagerly in bucket `b` with a CUDA-event mark per op: `(label, ms, launches)` and the total ms.
     pub fn profile(&mut self, batch: &DecisionBatch, b: Bucket) -> Result<(Vec<(String, f64, usize)>, f64)> {
+        let mapped;
+        let batch = match self.cfg.text_only_ids(&batch.token_ids) {
+            Some(ids) => {
+                mapped = DecisionBatch { token_ids: ids, ..batch.clone() };
+                &mapped
+            }
+            None => batch,
+        };
         let shape = self.execution_shape(batch, b);
         self.stage(batch, b, shape)?;
         let prof = Profiler::new(&self.ctx);
@@ -282,7 +306,7 @@ pub fn step_bytes(cfg: &Gemma4Config, fwd: &G4Forward, opts: &EngineOptions, n_s
     let plan = opts.bucket_plan(&[tokens])?;
     let b = plan.largest();
     let arena = fwd.graph.plan(b)?.arena_bytes;
-    let moe = G4Kernels::scratch_bytes_for(cfg, tokens);
+    let moe = G4Kernels::scratch_bytes_for(cfg, tokens, Nvfp4Numerics::from_env()?);
     let meta = 2 * (12 * b.tokens + 20 * b.segments + 12 * b.answers + 4096);
     Ok(arena + moe + meta + b.answers * n_slots * 8)
 }
@@ -318,6 +342,7 @@ impl DecisionEngine for Gemma4Engine {
             ("gemm", self.opts.gemm.name().into()),
             ("execution_mode", self.opts.execution_mode.name(false).into()),
             ("cuda_graphs", "disabled".into()),
+            ("nvfp4_gemm", self.kernels.numerics().name().into()),
             ("full_attention", if self.cfg.block_bidirectional() { "block_bidirectional" } else { "causal" }.into()),
             ("arch", self.arch.clone()),
         ]

@@ -60,8 +60,8 @@ fn every_gemma4_kernel_compiles_for_sm121() {
          vec![("w", v1), ("pos", v1), ("inv_freq", v1)]),
         ("head_norm v", hk, "head_kernels", "g4_head_norm_rope", vec![2, 512, 256, 0, 0],
          vec![("w", v1), ("pos", v1), ("inv_freq", v1)]),
-        ("attn sliding", ak, "attn_kernels", "g4_attn", vec![16, 32, 256, 2, 32, 16, 8, 2, 3, 256], vec![]),
-        ("attn full", ak, "attn_kernels", "g4_attn", vec![4, 32, 512, 8, 32, 16, 2, 2, 3, 256], vec![]),
+        ("attn sliding", ak, "attn_kernels", "g4_attn", vec![16, 32, 256, 2, 32, 16, 8, 2, 1, 256], vec![]),
+        ("attn full", ak, "attn_kernels", "g4_attn", vec![4, 32, 512, 8, 32, 16, 2, 2, 1, 256], vec![]),
     ];
     let mut failed = Vec::new();
     for (name, ast, module, f, g, st) in cases {
