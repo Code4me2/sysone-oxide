@@ -87,6 +87,32 @@
    "sha256": "7d6ba8dc809b3d8db13e30bc8f0acc824382e6fd7224a71a3a69cecf251e2415"
   }
  },
+ "corpus/gh_causal_card": {
+  "runs/corpus/gh_causal_card/part-000.json": {
+   "bytes": 525406,
+   "sha256": "3e8a164aec2ce2c87fe4f7246e417029ff64b351f8a780886e25f502f9c7465c"
+  },
+  "taps/gh_causal_card/choice_many-004.safetensors": {
+   "bytes": 61083096,
+   "sha256": "ac25222bdcc7e8773b24ccf988bb342f4a4a31a4a94000fde4efa76d3127d228"
+  },
+  "taps/gh_causal_card/mixed-010.safetensors": {
+   "bytes": 35061352,
+   "sha256": "42d57feae79d3de1fd938623331dd0dd9dca86c42ccb287d7254212f487b82b3"
+  },
+  "taps/gh_causal_card/noul-001.safetensors": {
+   "bytes": 7730856,
+   "sha256": "1d6cbff51765e127688f58e1f75c0bb0809a8b152e4d57cf9fe7c3a9febad365"
+  },
+  "taps/gh_causal_card/score-005.safetensors": {
+   "bytes": 20941288,
+   "sha256": "f0eebfcaafc21f168085e7ba7bfa26adcec7b046406e5e10fdf2a548b7d1ff0c"
+  },
+  "taps/gh_causal_card/unicode-002.safetensors": {
+   "bytes": 8913824,
+   "sha256": "f67a4be03ed82ea63c815b00802f23fe1749da2f45da8135b0a50a61ce70b359"
+  }
+ },
  "corpus/gh_perq": {
   "runs/corpus/gh_perq/part-000.json": {
    "bytes": 681157,

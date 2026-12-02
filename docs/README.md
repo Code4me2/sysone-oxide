@@ -41,6 +41,7 @@ hardware, not an automatically current support matrix or a new optimized-qev com
 | [L1](L1.md) | Pinned GEMMs, batch invariance and last-layer trimming |
 | [Profiling](PROFILE.md), [F1](F1.md) | GB10 profiling, fused NVFP4 gate/up and kernel tuning |
 | [C1](C1.md), [S2](S2.md) | NVFP4 cuBLASLt down projection, gated norm and residual epilogue |
+| [R1](R1.md) | groundhog-1 W4A4 QDQ reference, goldens, reference noise and the `[groundhog.*]` gates |
 
 ### Historical operational collaboration material
 
