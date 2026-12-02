@@ -12,8 +12,11 @@
 //! `-1` past `ntiles`). Within an expert the order of the rows is whatever the counting atomics produce (it can
 //! differ between runs); nothing depends on it, because every kernel below computes a row from that row's data alone
 //! with a fixed tiling (the GEMMs have no split-K and one K order), so a row's bits do not depend on its position, on
-//! the other rows of its tile, or on the batch. Padding rows hold stale (finite) data and their outputs are never
-//! read.
+//! the other rows of its tile, or on the batch. Padding rows hold stale data and their outputs are never read. That
+//! data is not necessarily finite: with the bf16 weight cache `y` is both the gathered input and the down output, so
+//! its padding rows feed back through gate/up, GELU and down across layers and steps and can overflow to inf/NaN.
+//! This is harmless: every MMA output row depends only on its own input row, quantization groups are per row, and
+//! the combine reads only the routes' rows (`inv`).
 //!
 //! | kernel | what |
 //! |---|---|
@@ -1034,6 +1037,11 @@ pub fn run_moe(exec: &cuda_async::device_operation::ExecutionContext, sh: &MoeSh
             "moe scratch: {rows} grouped rows for {t} tokens (need {})", sh.rows(t));
     ensure!(sc.tile_expert.shape()[0] as usize == rows / sh.bm, "tile map {:?} for {rows} rows", sc.tile_expert.shape());
     let (k, e, h) = (sh.top_k, sh.experts, sh.hidden);
+    // GEMM grids: at most one tile block per output tile of the grouped rows `t` tokens can fill (`sh.rows(t)`),
+    // not of the scratch, which is sized for the largest bucket. Fixed per `t` (so per captured graph); a block's
+    // tiles and their bits do not depend on the grid (persistent loop, `tile_id += num_blocks`).
+    let live_tiles = sh.rows(t) / sh.bm;
+    let grid = |tiles: MoeGemmTiles, n: usize| sh.blocks.min(live_tiles * (n / tiles.bn)).max(1);
     mark("moe.route")?;
     unsafe {
         fill_i32(sc.counts, 0)?.execute(exec).map_err(err("g4_fill_i32"))?;
@@ -1061,7 +1069,7 @@ pub fn run_moe(exec: &cuda_async::device_operation::ExecutionContext, sh: &MoeSh
             mark("moe.gemm_gate_up")?;
             unsafe {
                 moe_gemm_bf16(sc.gu, sc.y, gu, sc.perm, sc.off, sc.cnt, sc.tile_expert, sc.ntiles, e, false,
-                              sh.gate_up_bf16, sh.blocks)?
+                              sh.gate_up_bf16, grid(sh.gate_up_bf16, 2 * sh.inter))?
                     .execute(exec)
                     .map_err(err("g4_moe_gemm_bf16 gate/up"))?;
             }
@@ -1074,7 +1082,7 @@ pub fn run_moe(exec: &cuda_async::device_operation::ExecutionContext, sh: &MoeSh
             mark("moe.gemm_down")?;
             unsafe {
                 moe_gemm_bf16(sc.y, adq, dn, sc.perm, sc.off, sc.cnt, sc.tile_expert, sc.ntiles, e, false,
-                              sh.down_bf16, sh.blocks)?
+                              sh.down_bf16, grid(sh.down_bf16, h))?
                     .execute(exec)
                     .map_err(err("g4_moe_gemm_bf16 down"))?;
             }
@@ -1103,7 +1111,7 @@ pub fn run_moe(exec: &cuda_async::device_operation::ExecutionContext, sh: &MoeSh
             mark("moe.gemm_gate_up")?;
             unsafe {
                 moe_gemm_fp4(sc.gu, sc.xq, sc.xs, ex.gu_packed, ex.gu_scales, sc.tile_expert, sc.ntiles, gu_lo, gu_hi,
-                             e, sh.gate_up_split, sh.gate_up, sh.blocks)?
+                             e, sh.gate_up_split, sh.gate_up, grid(sh.gate_up, 2 * sh.inter))?
                     .execute(exec)
                     .map_err(err("g4_moe_gemm_fp4 gate/up"))?;
             }
@@ -1116,7 +1124,7 @@ pub fn run_moe(exec: &cuda_async::device_operation::ExecutionContext, sh: &MoeSh
             mark("moe.gemm_down")?;
             unsafe {
                 moe_gemm_fp4(sc.y, sc.aq, sc.as_, ex.dn_packed, ex.dn_scales, sc.tile_expert, sc.ntiles, dn, dn, e, h,
-                             sh.down, sh.blocks)?
+                             sh.down, grid(sh.down, h))?
                     .execute(exec)
                     .map_err(err("g4_moe_gemm_fp4 down"))?;
             }
@@ -1131,7 +1139,7 @@ pub fn run_moe(exec: &cuda_async::device_operation::ExecutionContext, sh: &MoeSh
             mark("moe.gemm_gate_up")?;
             unsafe {
                 moe_gemm_qdq(sc.gu, sc.xq, sc.xs, ex.gu_packed, ex.gu_scales, sc.tile_expert, sc.ntiles, ex.igs_gu,
-                             gu_lo, gu_hi, e, sh.gate_up_split, sh.gate_up, sh.blocks)?
+                             gu_lo, gu_hi, e, sh.gate_up_split, sh.gate_up, grid(sh.gate_up, 2 * sh.inter))?
                     .execute(exec)
                     .map_err(err("g4_moe_gemm_qdq gate/up"))?;
             }
@@ -1144,7 +1152,7 @@ pub fn run_moe(exec: &cuda_async::device_operation::ExecutionContext, sh: &MoeSh
             mark("moe.gemm_down")?;
             unsafe {
                 moe_gemm_qdq(sc.y, sc.aq, sc.as_, ex.dn_packed, ex.dn_scales, sc.tile_expert, sc.ntiles, ex.igs_dn, dn,
-                             dn, e, h, sh.down, sh.blocks)?
+                             dn, e, h, sh.down, grid(sh.down, h))?
                     .execute(exec)
                     .map_err(err("g4_moe_gemm_qdq down"))?;
             }

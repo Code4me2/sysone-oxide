@@ -4,8 +4,9 @@
 # R1 eval subset with eval_sysone.py, stop the server; then merge and apply [groundhog.eval] (CPU).
 #   bash reference/groundhog/run_sysone.sh                 # name sysone_g0
 #   NAME=sysone_g0_x bash reference/groundhog/run_sysone.sh
-#   SYSONE_G4_FP4_GEMM=fp4 NAME=sysone_g1_fp4 MERGE_EXTRA=--bf16 bash reference/groundhog/run_sysone.sh
-#     (native-FP4 mode: also [groundhog_bf16.eval]; SYSONE_G4_* variables are recorded in build.json)
+#   SYSONE_G4_FP4_GEMM=fp4 NAME=sysone_g1_fp4 bash reference/groundhog/run_sysone.sh
+#     (native-FP4 mode: [groundhog_bf16.eval] binds too, chosen from the server's /metrics nvfp4_gemm label;
+#     SYSONE_G4_* variables are recorded in build.json; MERGE_EXTRA=--bf16 reports it for a qdq run)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(cd "$HERE/../.." && pwd)

@@ -313,7 +313,7 @@ fn groundhog_gates() {
     for (what, ids, gate) in [("all", &ids_all, &g16.e2e), ("card", &ids_card, &g16.e2e_card)] {
         let c = compare(&alone, &gold16, ids);
         let (dp, dl) = (Stats::of(&c.dp).unwrap(), Stats::of(&c.dl).unwrap());
-        let disagree = c.flips.len() as f64 / c.multi as f64;
+        let disagree = if c.multi == 0 { 0.0 } else { c.flips.len() as f64 / c.multi as f64 }; // as gates_bf16.py
         let margins: Vec<f64> = c.flips.iter().map(|f| f.2).collect();
         let maxm = margins.iter().copied().fold(0.0, f64::max);
         println!("sysone vs {} [{what}, {} requests]: dp {dp} mean={:.4e}; dlogit {dl}; top-1 flips {}/{} = {disagree:.4} \

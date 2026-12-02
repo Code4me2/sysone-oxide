@@ -2,7 +2,7 @@
 
     python3 -I reference/groundhog/eval_sysone.py --name sysone_g0 --server http://127.0.0.1:8767   # POST (resumable)
     python3 -I reference/groundhog/eval_sysone.py --name sysone_g0 --merge                          # merge + gate
-    python3 -I reference/groundhog/eval_sysone.py --name sysone_g1_fp4 --merge --bf16  # + [groundhog_bf16.eval]
+    python3 -I reference/groundhog/eval_sysone.py --name sysone_g1_fp4 --merge   # fp4 parts: + [groundhog_bf16.eval]
 
 `reference/groundhog/run_sysone.sh` starts the server under scripts/gpu.sh and runs both. Stdlib only, no GPU
 access from here.
@@ -14,7 +14,14 @@ probability vectors (evalset.answer_vectors), as in the reference runs. The gate
 `gate` (unchanged) against EVERY reference path of `[groundhog.eval].paths`, with the limits of [groundhog.eval]:
 the gate R1 fixed from reference-only data. Nothing here changes a limit. With --bf16 the same gate is also applied
 with the limits and paths of [groundhog_bf16.eval] (B1's bf16-anchored eval gate, docs/B1.md; it binds for the
-native-FP4 mode), written to <name>.gate_bf16.json; the exit status is then nonzero if either gate fails.
+native-FP4 mode), written to <name>.gate_bf16.json.
+
+Which gates bind follows the engine's NVFP4 numerics (the user's policy, docs/B1.md), not the command line: the POST
+step records the server's `nvfp4_gemm` label from `/metrics` (`sysone_engine_info`) in every part; for parts without
+it, `SYSONE_G4_FP4_GEMM` in build.json's env decides (unset: the default `qdq`). `qdq`: [groundhog.eval] binds
+([groundhog_bf16.eval] is reported with --bf16). `fp4`: [groundhog.eval] and [groundhog_bf16.eval] both bind, with or
+without --bf16. Parts of mixed or unknown numerics are refused (`--numerics` names them for older parts that recorded
+neither). The exit status is nonzero if a binding gate fails.
 
 Parts (full responses): <sysone-ref>/golden/dev/groundhog/candidates/<name>/eval/part-*.json (outside the repo).
 Merged run (small, committed): tests/golden/dev/groundhog/eval/candidates/<name>.json, plus <name>.gate.json.
@@ -65,6 +72,34 @@ def load_limits(want: str = "groundhog.eval") -> tuple[dict, list[str]]:
     return {k: vals[k] for k in keys}, paths
 
 
+def server_numerics(server: str) -> str | None:
+    """The `nvfp4_gemm` label of the server's `sysone_engine_info` (gemma4 engine), else None."""
+    import re
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(server.rstrip("/") + "/metrics", timeout=30) as r:
+            text = r.read().decode()
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if line.startswith("sysone_engine_info"):
+            m = re.search(r'nvfp4_gemm="([^"]*)"', line)
+            return m.group(1) if m else None
+    return None
+
+
+def numerics_of(part: dict) -> str | None:
+    """The engine numerics a part was served with: its recorded label, else build.json's SYSONE_G4_FP4_GEMM."""
+    if part["config"].get("nvfp4_gemm"):
+        return part["config"]["nvfp4_gemm"]
+    env = part.get("provenance", {}).get("env")
+    if env is None:
+        return None
+    vals = [e.split("=", 1)[1] for e in env if e.startswith("SYSONE_G4_FP4_GEMM=")]
+    return vals[-1] if vals and vals[-1] else "qdq"
+
+
 def run(args) -> None:
     t0 = time.time()
     items, _ = load_set("eval")
@@ -78,6 +113,8 @@ def run(args) -> None:
         print(f"{args.name}: complete ({len(done)} records)")
         return
     url = args.server.rstrip("/") + QUERY
+    numerics = server_numerics(args.server)
+    print(f"server nvfp4_gemm: {numerics}")
     results = []
     for item in todo:
         if time.time() - t0 > args.max_seconds:
@@ -90,7 +127,8 @@ def run(args) -> None:
     build = json.loads(args.build.read_text()) if args.build else {}
     idx = len(list(pdir.glob("part-*.json")))
     path = pdir / f"part-{idx:03d}.json"
-    path.write_text(json.dumps({"name": args.name, "config": {"server": "sysone", "query": QUERY, "concurrency": 1},
+    path.write_text(json.dumps({"name": args.name, "config": {"server": "sysone", "query": QUERY, "concurrency": 1,
+                                           "nvfp4_gemm": numerics},
                                 "provenance": build, "results": results}, ensure_ascii=False, separators=(",", ":")))
     left = len(todo) - len(results)
     print(f"wrote {path}: {len(results)} records in {time.time() - t0:.0f}s; {left} left")
@@ -139,8 +177,21 @@ def merge(args) -> None:
     if missing or errs:
         raise SystemExit(2)
 
+    modes = {numerics_of(p) for p in loaded}
+    if modes == {None} and args.numerics:  # parts from before build.json/parts recorded it (e.g. sysone_g0)
+        modes = {args.numerics}
+    elif args.numerics and modes != {args.numerics}:
+        raise SystemExit(f"{args.name}: --numerics {args.numerics} but the parts say {sorted(map(str, modes))}")
+    if len(modes) != 1 or None in modes or not modes <= {"qdq", "fp4"}:
+        raise SystemExit(f"{args.name}: engine numerics of the parts {sorted(map(str, modes))}: cannot tell which "
+                         "gates bind")
+    mode = modes.pop()
+    binding = {"groundhog.eval"} | ({"groundhog_bf16.eval"} if mode == "fp4" else set())
+    tables = [("groundhog.eval", "gate")] + ([("groundhog_bf16.eval", "gate_bf16")] if args.bf16 or mode == "fp4"
+                                             else [])
+    print(f"engine numerics {mode}: binding {sorted(binding)}")
     ok = True
-    for table, suffix in [("groundhog.eval", "gate")] + ([("groundhog_bf16.eval", "gate_bf16")] if args.bf16 else []):
+    for table, suffix in tables:
         limits, paths = load_limits(table)
         refs = {}
         for n in paths:
@@ -158,10 +209,12 @@ def merge(args) -> None:
             else:
                 print(f"  vs {c['ref']:20s} {c['metric']:12s} {c['value']:+.5f}  limit {c['limit']:+.5f}  "
                       f"{'pass' if c['pass'] else 'FAIL'}")
-        print(f"[{table}] gate: {'PASS' if res['pass'] else 'FAIL'}")
-        (OUT / f"{args.name}.{suffix}.json").write_text(json.dumps({"limits": limits, "paths": paths, "summaries": summ,
-                                                                    **res}, indent=1) + "\n")
-        ok = ok and res["pass"]
+        bind = table in binding
+        print(f"[{table}] gate: {'PASS' if res['pass'] else 'FAIL'}{'' if bind else ' (reported, not binding)'}")
+        (OUT / f"{args.name}.{suffix}.json").write_text(json.dumps({"limits": limits, "paths": paths, "numerics": mode,
+                                                                    "binding": bind, "summaries": summ, **res},
+                                                                   indent=1) + "\n")
+        ok = ok and (res["pass"] or not bind)
     raise SystemExit(0 if ok else 1)
 
 
@@ -173,7 +226,10 @@ def main() -> None:
     ap.add_argument("--max-seconds", type=float, default=3000.0)
     ap.add_argument("--timeout", type=float, default=600.0)
     ap.add_argument("--merge", action="store_true")
-    ap.add_argument("--bf16", action="store_true", help="also apply [groundhog_bf16.eval] (native-FP4 mode)")
+    ap.add_argument("--bf16", action="store_true",
+                    help="also report [groundhog_bf16.eval] for a qdq run (it always binds for an fp4 run)")
+    ap.add_argument("--numerics", choices=("qdq", "fp4"), default=None,
+                    help="engine numerics of parts that do not record them (older candidates); must match if they do")
     args = ap.parse_args()
     merge(args) if args.merge else run(args)
 

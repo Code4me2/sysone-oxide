@@ -327,6 +327,15 @@ impl GroupedMoe {
         if shared_gu {
             sh = sh.shared_gate_up_scale();
         }
+        // The bf16 weight cache's numerics need each layer's shared gate/up input scale (`MoeNumerics::Bf16`); a
+        // checkpoint without one keeps the in-kernel QDQ GEMMs (same numerics) instead of allocating a cache it
+        // cannot use.
+        let wanted = bf16;
+        let bf16 = wanted && shared.iter().all(Option::is_some);
+        if wanted && !bf16 {
+            eprintln!("sysone engine: gemma4 MoE: a layer has per-expert gate/up input scales; no bf16 expert weight \
+                       cache, the QDQ grouped GEMMs dequantize inside the kernel");
+        }
         let scales = DevTensor::alloc(stream.context(), GraphDType::F32, &[sv.len()])?;
         scales.copy_from_host(stream, &sv.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>())?;
         Ok(GroupedMoe {
@@ -498,7 +507,8 @@ impl G4Kernels {
         if self.qdq.is_some() { Nvfp4Numerics::Qdq } else { Nvfp4Numerics::Fp4 }
     }
 
-    /// Device bytes of the MoE scratch for an engine whose largest bucket has `max_tokens` tokens.
+    /// Device bytes of the MoE scratch for an engine whose largest bucket has `max_tokens` tokens (an upper bound
+    /// for a checkpoint without shared gate/up input scales, which gets no bf16 weight cache).
     pub fn scratch_bytes_for(cfg: &Gemma4Config, max_tokens: usize, numerics: Nvfp4Numerics, path: MoePath)
         -> Result<usize> {
         let t = &cfg.text_config;
@@ -686,8 +696,9 @@ impl G4Kernels {
                 shared_igs_gu: g.shared_igs[layer],
                 gemm: match (self.numerics(), &cached_t) {
                     (Nvfp4Numerics::Fp4, _) => gk::moe::MoeNumerics::Fp4 { gu_lo: &lot, gu_hi: &hit, dn: &dnt },
-                    (Nvfp4Numerics::Qdq, Some((cg, cd))) => gk::moe::MoeNumerics::Bf16 { gu: cg, dn: cd },
-                    (Nvfp4Numerics::Qdq, None) => gk::moe::MoeNumerics::Qdq { gu_lo: &lot, gu_hi: &hit, dn: &dnt },
+                    (Nvfp4Numerics::Qdq, Some((cg, cd))) if g.shared_igs[layer].is_some() =>
+                        gk::moe::MoeNumerics::Bf16 { gu: cg, dn: cd },
+                    (Nvfp4Numerics::Qdq, _) => gk::moe::MoeNumerics::Qdq { gu_lo: &lot, gu_hi: &hit, dn: &dnt },
                 },
             };
             let rk = t * k;
