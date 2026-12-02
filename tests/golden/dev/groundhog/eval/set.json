@@ -1,0 +1,3455 @@
+{
+ "format": "groundhog-eval-subset-v1",
+ "base_set": "tests/golden/dev/eval/set.json",
+ "base_requests_sha256": "bff2bad6c8b6af187322c5e1faa87841bfaca60cc56432abeb88c75b72d6dfec",
+ "labeled_qid": "task",
+ "r1_max_branch_tokens": 4096,
+ "records": 256,
+ "per_source": {
+  "banking77": 128,
+  "ledgar": 128
+ },
+ "selected": [
+  {
+   "id": "banking77-00046",
+   "source": "banking77",
+   "prefix_tokens": 58,
+   "longest": 916,
+   "total": 1077,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00052",
+   "source": "banking77",
+   "prefix_tokens": 59,
+   "longest": 917,
+   "total": 1078,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00078",
+   "source": "banking77",
+   "prefix_tokens": 54,
+   "longest": 912,
+   "total": 1073,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00098",
+   "source": "banking77",
+   "prefix_tokens": 55,
+   "longest": 913,
+   "total": 1074,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00099",
+   "source": "banking77",
+   "prefix_tokens": 55,
+   "longest": 913,
+   "total": 1074,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00159",
+   "source": "banking77",
+   "prefix_tokens": 61,
+   "longest": 919,
+   "total": 1080,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00196",
+   "source": "banking77",
+   "prefix_tokens": 67,
+   "longest": 925,
+   "total": 1086,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00205",
+   "source": "banking77",
+   "prefix_tokens": 63,
+   "longest": 921,
+   "total": 1082,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00243",
+   "source": "banking77",
+   "prefix_tokens": 53,
+   "longest": 911,
+   "total": 1072,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00252",
+   "source": "banking77",
+   "prefix_tokens": 52,
+   "longest": 910,
+   "total": 1071,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00254",
+   "source": "banking77",
+   "prefix_tokens": 53,
+   "longest": 911,
+   "total": 1072,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00290",
+   "source": "banking77",
+   "prefix_tokens": 54,
+   "longest": 912,
+   "total": 1073,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00296",
+   "source": "banking77",
+   "prefix_tokens": 55,
+   "longest": 913,
+   "total": 1074,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00322",
+   "source": "banking77",
+   "prefix_tokens": 69,
+   "longest": 927,
+   "total": 1088,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00329",
+   "source": "banking77",
+   "prefix_tokens": 67,
+   "longest": 925,
+   "total": 1086,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00376",
+   "source": "banking77",
+   "prefix_tokens": 54,
+   "longest": 912,
+   "total": 1073,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00415",
+   "source": "banking77",
+   "prefix_tokens": 55,
+   "longest": 913,
+   "total": 1074,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00496",
+   "source": "banking77",
+   "prefix_tokens": 57,
+   "longest": 915,
+   "total": 1076,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00570",
+   "source": "banking77",
+   "prefix_tokens": 70,
+   "longest": 928,
+   "total": 1089,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00610",
+   "source": "banking77",
+   "prefix_tokens": 59,
+   "longest": 917,
+   "total": 1078,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00635",
+   "source": "banking77",
+   "prefix_tokens": 57,
+   "longest": 915,
+   "total": 1076,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00698",
+   "source": "banking77",
+   "prefix_tokens": 54,
+   "longest": 912,
+   "total": 1073,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00758",
+   "source": "banking77",
+   "prefix_tokens": 54,
+   "longest": 912,
+   "total": 1073,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00777",
+   "source": "banking77",
+   "prefix_tokens": 80,
+   "longest": 938,
+   "total": 1099,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00783",
+   "source": "banking77",
+   "prefix_tokens": 58,
+   "longest": 916,
+   "total": 1077,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00823",
+   "source": "banking77",
+   "prefix_tokens": 59,
+   "longest": 917,
+   "total": 1078,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00917",
+   "source": "banking77",
+   "prefix_tokens": 53,
+   "longest": 911,
+   "total": 1072,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00970",
+   "source": "banking77",
+   "prefix_tokens": 58,
+   "longest": 916,
+   "total": 1077,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-00976",
+   "source": "banking77",
+   "prefix_tokens": 52,
+   "longest": 910,
+   "total": 1071,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01050",
+   "source": "banking77",
+   "prefix_tokens": 57,
+   "longest": 915,
+   "total": 1076,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01072",
+   "source": "banking77",
+   "prefix_tokens": 73,
+   "longest": 931,
+   "total": 1092,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01074",
+   "source": "banking77",
+   "prefix_tokens": 56,
+   "longest": 914,
+   "total": 1075,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01097",
+   "source": "banking77",
+   "prefix_tokens": 56,
+   "longest": 914,
+   "total": 1075,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01116",
+   "source": "banking77",
+   "prefix_tokens": 61,
+   "longest": 919,
+   "total": 1080,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01131",
+   "source": "banking77",
+   "prefix_tokens": 55,
+   "longest": 913,
+   "total": 1074,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01137",
+   "source": "banking77",
+   "prefix_tokens": 57,
+   "longest": 915,
+   "total": 1076,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01180",
+   "source": "banking77",
+   "prefix_tokens": 56,
+   "longest": 914,
+   "total": 1075,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01185",
+   "source": "banking77",
+   "prefix_tokens": 55,
+   "longest": 913,
+   "total": 1074,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01211",
+   "source": "banking77",
+   "prefix_tokens": 54,
+   "longest": 912,
+   "total": 1073,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01228",
+   "source": "banking77",
+   "prefix_tokens": 54,
+   "longest": 912,
+   "total": 1073,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01246",
+   "source": "banking77",
+   "prefix_tokens": 54,
+   "longest": 912,
+   "total": 1073,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01270",
+   "source": "banking77",
+   "prefix_tokens": 53,
+   "longest": 911,
+   "total": 1072,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01278",
+   "source": "banking77",
+   "prefix_tokens": 54,
+   "longest": 912,
+   "total": 1073,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01285",
+   "source": "banking77",
+   "prefix_tokens": 55,
+   "longest": 913,
+   "total": 1074,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01297",
+   "source": "banking77",
+   "prefix_tokens": 52,
+   "longest": 910,
+   "total": 1071,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01315",
+   "source": "banking77",
+   "prefix_tokens": 53,
+   "longest": 911,
+   "total": 1072,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01317",
+   "source": "banking77",
+   "prefix_tokens": 60,
+   "longest": 918,
+   "total": 1079,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01321",
+   "source": "banking77",
+   "prefix_tokens": 61,
+   "longest": 919,
+   "total": 1080,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01339",
+   "source": "banking77",
+   "prefix_tokens": 57,
+   "longest": 915,
+   "total": 1076,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01368",
+   "source": "banking77",
+   "prefix_tokens": 54,
+   "longest": 912,
+   "total": 1073,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01386",
+   "source": "banking77",
+   "prefix_tokens": 54,
+   "longest": 912,
+   "total": 1073,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01397",
+   "source": "banking77",
+   "prefix_tokens": 56,
+   "longest": 914,
+   "total": 1075,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01411",
+   "source": "banking77",
+   "prefix_tokens": 59,
+   "longest": 917,
+   "total": 1078,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01415",
+   "source": "banking77",
+   "prefix_tokens": 72,
+   "longest": 930,
+   "total": 1091,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01425",
+   "source": "banking77",
+   "prefix_tokens": 53,
+   "longest": 911,
+   "total": 1072,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01446",
+   "source": "banking77",
+   "prefix_tokens": 54,
+   "longest": 912,
+   "total": 1073,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01447",
+   "source": "banking77",
+   "prefix_tokens": 54,
+   "longest": 912,
+   "total": 1073,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01451",
+   "source": "banking77",
+   "prefix_tokens": 56,
+   "longest": 914,
+   "total": 1075,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01455",
+   "source": "banking77",
+   "prefix_tokens": 54,
+   "longest": 912,
+   "total": 1073,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01467",
+   "source": "banking77",
+   "prefix_tokens": 59,
+   "longest": 917,
+   "total": 1078,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01490",
+   "source": "banking77",
+   "prefix_tokens": 62,
+   "longest": 920,
+   "total": 1081,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01513",
+   "source": "banking77",
+   "prefix_tokens": 62,
+   "longest": 920,
+   "total": 1081,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01561",
+   "source": "banking77",
+   "prefix_tokens": 51,
+   "longest": 909,
+   "total": 1070,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01566",
+   "source": "banking77",
+   "prefix_tokens": 61,
+   "longest": 919,
+   "total": 1080,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01576",
+   "source": "banking77",
+   "prefix_tokens": 56,
+   "longest": 914,
+   "total": 1075,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01588",
+   "source": "banking77",
+   "prefix_tokens": 54,
+   "longest": 912,
+   "total": 1073,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01593",
+   "source": "banking77",
+   "prefix_tokens": 55,
+   "longest": 913,
+   "total": 1074,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01646",
+   "source": "banking77",
+   "prefix_tokens": 59,
+   "longest": 917,
+   "total": 1078,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01665",
+   "source": "banking77",
+   "prefix_tokens": 73,
+   "longest": 931,
+   "total": 1092,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01684",
+   "source": "banking77",
+   "prefix_tokens": 52,
+   "longest": 910,
+   "total": 1071,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01716",
+   "source": "banking77",
+   "prefix_tokens": 53,
+   "longest": 911,
+   "total": 1072,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01793",
+   "source": "banking77",
+   "prefix_tokens": 50,
+   "longest": 908,
+   "total": 1069,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01858",
+   "source": "banking77",
+   "prefix_tokens": 56,
+   "longest": 914,
+   "total": 1075,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01860",
+   "source": "banking77",
+   "prefix_tokens": 56,
+   "longest": 914,
+   "total": 1075,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01870",
+   "source": "banking77",
+   "prefix_tokens": 54,
+   "longest": 912,
+   "total": 1073,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01909",
+   "source": "banking77",
+   "prefix_tokens": 52,
+   "longest": 910,
+   "total": 1071,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01947",
+   "source": "banking77",
+   "prefix_tokens": 60,
+   "longest": 918,
+   "total": 1079,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01956",
+   "source": "banking77",
+   "prefix_tokens": 55,
+   "longest": 913,
+   "total": 1074,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-01999",
+   "source": "banking77",
+   "prefix_tokens": 62,
+   "longest": 920,
+   "total": 1081,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02006",
+   "source": "banking77",
+   "prefix_tokens": 54,
+   "longest": 912,
+   "total": 1073,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02014",
+   "source": "banking77",
+   "prefix_tokens": 58,
+   "longest": 916,
+   "total": 1077,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02020",
+   "source": "banking77",
+   "prefix_tokens": 57,
+   "longest": 915,
+   "total": 1076,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02041",
+   "source": "banking77",
+   "prefix_tokens": 58,
+   "longest": 916,
+   "total": 1077,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02043",
+   "source": "banking77",
+   "prefix_tokens": 57,
+   "longest": 915,
+   "total": 1076,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02073",
+   "source": "banking77",
+   "prefix_tokens": 62,
+   "longest": 920,
+   "total": 1081,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02077",
+   "source": "banking77",
+   "prefix_tokens": 66,
+   "longest": 924,
+   "total": 1085,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02085",
+   "source": "banking77",
+   "prefix_tokens": 57,
+   "longest": 915,
+   "total": 1076,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02105",
+   "source": "banking77",
+   "prefix_tokens": 59,
+   "longest": 917,
+   "total": 1078,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02143",
+   "source": "banking77",
+   "prefix_tokens": 55,
+   "longest": 913,
+   "total": 1074,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02173",
+   "source": "banking77",
+   "prefix_tokens": 63,
+   "longest": 921,
+   "total": 1082,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02183",
+   "source": "banking77",
+   "prefix_tokens": 61,
+   "longest": 919,
+   "total": 1080,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02239",
+   "source": "banking77",
+   "prefix_tokens": 55,
+   "longest": 913,
+   "total": 1074,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02244",
+   "source": "banking77",
+   "prefix_tokens": 53,
+   "longest": 911,
+   "total": 1072,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02292",
+   "source": "banking77",
+   "prefix_tokens": 58,
+   "longest": 916,
+   "total": 1077,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02317",
+   "source": "banking77",
+   "prefix_tokens": 80,
+   "longest": 938,
+   "total": 1099,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02370",
+   "source": "banking77",
+   "prefix_tokens": 60,
+   "longest": 918,
+   "total": 1079,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02453",
+   "source": "banking77",
+   "prefix_tokens": 57,
+   "longest": 915,
+   "total": 1076,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02469",
+   "source": "banking77",
+   "prefix_tokens": 56,
+   "longest": 914,
+   "total": 1075,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02473",
+   "source": "banking77",
+   "prefix_tokens": 56,
+   "longest": 914,
+   "total": 1075,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02474",
+   "source": "banking77",
+   "prefix_tokens": 55,
+   "longest": 913,
+   "total": 1074,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02475",
+   "source": "banking77",
+   "prefix_tokens": 62,
+   "longest": 920,
+   "total": 1081,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02486",
+   "source": "banking77",
+   "prefix_tokens": 51,
+   "longest": 909,
+   "total": 1070,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02491",
+   "source": "banking77",
+   "prefix_tokens": 55,
+   "longest": 913,
+   "total": 1074,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02494",
+   "source": "banking77",
+   "prefix_tokens": 53,
+   "longest": 911,
+   "total": 1072,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02513",
+   "source": "banking77",
+   "prefix_tokens": 53,
+   "longest": 911,
+   "total": 1072,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02542",
+   "source": "banking77",
+   "prefix_tokens": 59,
+   "longest": 917,
+   "total": 1078,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02609",
+   "source": "banking77",
+   "prefix_tokens": 59,
+   "longest": 917,
+   "total": 1078,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02625",
+   "source": "banking77",
+   "prefix_tokens": 55,
+   "longest": 913,
+   "total": 1074,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02638",
+   "source": "banking77",
+   "prefix_tokens": 51,
+   "longest": 909,
+   "total": 1070,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02645",
+   "source": "banking77",
+   "prefix_tokens": 56,
+   "longest": 914,
+   "total": 1075,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02688",
+   "source": "banking77",
+   "prefix_tokens": 55,
+   "longest": 913,
+   "total": 1074,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02689",
+   "source": "banking77",
+   "prefix_tokens": 59,
+   "longest": 917,
+   "total": 1078,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02693",
+   "source": "banking77",
+   "prefix_tokens": 55,
+   "longest": 913,
+   "total": 1074,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02778",
+   "source": "banking77",
+   "prefix_tokens": 58,
+   "longest": 916,
+   "total": 1077,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02784",
+   "source": "banking77",
+   "prefix_tokens": 56,
+   "longest": 914,
+   "total": 1075,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02822",
+   "source": "banking77",
+   "prefix_tokens": 53,
+   "longest": 911,
+   "total": 1072,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02839",
+   "source": "banking77",
+   "prefix_tokens": 56,
+   "longest": 914,
+   "total": 1075,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02854",
+   "source": "banking77",
+   "prefix_tokens": 67,
+   "longest": 925,
+   "total": 1086,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02858",
+   "source": "banking77",
+   "prefix_tokens": 59,
+   "longest": 917,
+   "total": 1078,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02905",
+   "source": "banking77",
+   "prefix_tokens": 88,
+   "longest": 946,
+   "total": 1107,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02940",
+   "source": "banking77",
+   "prefix_tokens": 60,
+   "longest": 918,
+   "total": 1079,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02974",
+   "source": "banking77",
+   "prefix_tokens": 64,
+   "longest": 922,
+   "total": 1083,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-02996",
+   "source": "banking77",
+   "prefix_tokens": 55,
+   "longest": 913,
+   "total": 1074,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-03013",
+   "source": "banking77",
+   "prefix_tokens": 54,
+   "longest": 912,
+   "total": 1073,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-03044",
+   "source": "banking77",
+   "prefix_tokens": 58,
+   "longest": 916,
+   "total": 1077,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-03071",
+   "source": "banking77",
+   "prefix_tokens": 51,
+   "longest": 909,
+   "total": 1070,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-03073",
+   "source": "banking77",
+   "prefix_tokens": 55,
+   "longest": 913,
+   "total": 1074,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "banking77-03079",
+   "source": "banking77",
+   "prefix_tokens": 56,
+   "longest": 914,
+   "total": 1075,
+   "suffix_tokens": [
+    858,
+    76,
+    85
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-00118",
+   "source": "ledgar",
+   "prefix_tokens": 113,
+   "longest": 826,
+   "total": 965,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-00186",
+   "source": "ledgar",
+   "prefix_tokens": 383,
+   "longest": 1096,
+   "total": 1235,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-00213",
+   "source": "ledgar",
+   "prefix_tokens": 69,
+   "longest": 782,
+   "total": 921,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-00313",
+   "source": "ledgar",
+   "prefix_tokens": 169,
+   "longest": 882,
+   "total": 1021,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-00389",
+   "source": "ledgar",
+   "prefix_tokens": 228,
+   "longest": 941,
+   "total": 1080,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-00526",
+   "source": "ledgar",
+   "prefix_tokens": 125,
+   "longest": 838,
+   "total": 977,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-00654",
+   "source": "ledgar",
+   "prefix_tokens": 448,
+   "longest": 1161,
+   "total": 1300,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-00665",
+   "source": "ledgar",
+   "prefix_tokens": 71,
+   "longest": 784,
+   "total": 923,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-00672",
+   "source": "ledgar",
+   "prefix_tokens": 186,
+   "longest": 899,
+   "total": 1038,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-00770",
+   "source": "ledgar",
+   "prefix_tokens": 90,
+   "longest": 803,
+   "total": 942,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-00791",
+   "source": "ledgar",
+   "prefix_tokens": 79,
+   "longest": 792,
+   "total": 931,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-01145",
+   "source": "ledgar",
+   "prefix_tokens": 83,
+   "longest": 796,
+   "total": 935,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-01244",
+   "source": "ledgar",
+   "prefix_tokens": 91,
+   "longest": 804,
+   "total": 943,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-01267",
+   "source": "ledgar",
+   "prefix_tokens": 68,
+   "longest": 781,
+   "total": 920,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-01351",
+   "source": "ledgar",
+   "prefix_tokens": 77,
+   "longest": 790,
+   "total": 929,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-01719",
+   "source": "ledgar",
+   "prefix_tokens": 159,
+   "longest": 872,
+   "total": 1011,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-01797",
+   "source": "ledgar",
+   "prefix_tokens": 84,
+   "longest": 797,
+   "total": 936,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-02064",
+   "source": "ledgar",
+   "prefix_tokens": 245,
+   "longest": 958,
+   "total": 1097,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-02216",
+   "source": "ledgar",
+   "prefix_tokens": 66,
+   "longest": 779,
+   "total": 918,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-02294",
+   "source": "ledgar",
+   "prefix_tokens": 293,
+   "longest": 1006,
+   "total": 1145,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-02549",
+   "source": "ledgar",
+   "prefix_tokens": 119,
+   "longest": 832,
+   "total": 971,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-02603",
+   "source": "ledgar",
+   "prefix_tokens": 186,
+   "longest": 899,
+   "total": 1038,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-02616",
+   "source": "ledgar",
+   "prefix_tokens": 150,
+   "longest": 863,
+   "total": 1002,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-02647",
+   "source": "ledgar",
+   "prefix_tokens": 175,
+   "longest": 888,
+   "total": 1027,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-02705",
+   "source": "ledgar",
+   "prefix_tokens": 221,
+   "longest": 934,
+   "total": 1073,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-02745",
+   "source": "ledgar",
+   "prefix_tokens": 70,
+   "longest": 783,
+   "total": 922,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-02784",
+   "source": "ledgar",
+   "prefix_tokens": 128,
+   "longest": 841,
+   "total": 980,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-02792",
+   "source": "ledgar",
+   "prefix_tokens": 122,
+   "longest": 835,
+   "total": 974,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-02928",
+   "source": "ledgar",
+   "prefix_tokens": 90,
+   "longest": 803,
+   "total": 942,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-02974",
+   "source": "ledgar",
+   "prefix_tokens": 88,
+   "longest": 801,
+   "total": 940,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-02983",
+   "source": "ledgar",
+   "prefix_tokens": 68,
+   "longest": 781,
+   "total": 920,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-03091",
+   "source": "ledgar",
+   "prefix_tokens": 147,
+   "longest": 860,
+   "total": 999,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-03106",
+   "source": "ledgar",
+   "prefix_tokens": 93,
+   "longest": 806,
+   "total": 945,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-03166",
+   "source": "ledgar",
+   "prefix_tokens": 394,
+   "longest": 1107,
+   "total": 1246,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-03463",
+   "source": "ledgar",
+   "prefix_tokens": 160,
+   "longest": 873,
+   "total": 1012,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-03517",
+   "source": "ledgar",
+   "prefix_tokens": 73,
+   "longest": 786,
+   "total": 925,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-03519",
+   "source": "ledgar",
+   "prefix_tokens": 149,
+   "longest": 862,
+   "total": 1001,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-03540",
+   "source": "ledgar",
+   "prefix_tokens": 69,
+   "longest": 782,
+   "total": 921,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-03610",
+   "source": "ledgar",
+   "prefix_tokens": 139,
+   "longest": 852,
+   "total": 991,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-03668",
+   "source": "ledgar",
+   "prefix_tokens": 136,
+   "longest": 849,
+   "total": 988,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-03793",
+   "source": "ledgar",
+   "prefix_tokens": 89,
+   "longest": 802,
+   "total": 941,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-03831",
+   "source": "ledgar",
+   "prefix_tokens": 99,
+   "longest": 812,
+   "total": 951,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-03926",
+   "source": "ledgar",
+   "prefix_tokens": 113,
+   "longest": 826,
+   "total": 965,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-04056",
+   "source": "ledgar",
+   "prefix_tokens": 133,
+   "longest": 846,
+   "total": 985,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-04062",
+   "source": "ledgar",
+   "prefix_tokens": 176,
+   "longest": 889,
+   "total": 1028,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-04416",
+   "source": "ledgar",
+   "prefix_tokens": 113,
+   "longest": 826,
+   "total": 965,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-04431",
+   "source": "ledgar",
+   "prefix_tokens": 161,
+   "longest": 874,
+   "total": 1013,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-04569",
+   "source": "ledgar",
+   "prefix_tokens": 137,
+   "longest": 850,
+   "total": 989,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-04602",
+   "source": "ledgar",
+   "prefix_tokens": 168,
+   "longest": 881,
+   "total": 1020,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-04625",
+   "source": "ledgar",
+   "prefix_tokens": 86,
+   "longest": 799,
+   "total": 938,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-04675",
+   "source": "ledgar",
+   "prefix_tokens": 224,
+   "longest": 937,
+   "total": 1076,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-04719",
+   "source": "ledgar",
+   "prefix_tokens": 486,
+   "longest": 1199,
+   "total": 1338,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-04896",
+   "source": "ledgar",
+   "prefix_tokens": 194,
+   "longest": 907,
+   "total": 1046,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-04984",
+   "source": "ledgar",
+   "prefix_tokens": 184,
+   "longest": 897,
+   "total": 1036,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-05009",
+   "source": "ledgar",
+   "prefix_tokens": 66,
+   "longest": 779,
+   "total": 918,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-05041",
+   "source": "ledgar",
+   "prefix_tokens": 275,
+   "longest": 988,
+   "total": 1127,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-05137",
+   "source": "ledgar",
+   "prefix_tokens": 85,
+   "longest": 798,
+   "total": 937,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-05239",
+   "source": "ledgar",
+   "prefix_tokens": 210,
+   "longest": 923,
+   "total": 1062,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-05271",
+   "source": "ledgar",
+   "prefix_tokens": 104,
+   "longest": 817,
+   "total": 956,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-05306",
+   "source": "ledgar",
+   "prefix_tokens": 177,
+   "longest": 890,
+   "total": 1029,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-05307",
+   "source": "ledgar",
+   "prefix_tokens": 78,
+   "longest": 791,
+   "total": 930,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-05332",
+   "source": "ledgar",
+   "prefix_tokens": 109,
+   "longest": 822,
+   "total": 961,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-05410",
+   "source": "ledgar",
+   "prefix_tokens": 140,
+   "longest": 853,
+   "total": 992,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-05441",
+   "source": "ledgar",
+   "prefix_tokens": 101,
+   "longest": 814,
+   "total": 953,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-05504",
+   "source": "ledgar",
+   "prefix_tokens": 140,
+   "longest": 853,
+   "total": 992,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-05568",
+   "source": "ledgar",
+   "prefix_tokens": 199,
+   "longest": 912,
+   "total": 1051,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-05579",
+   "source": "ledgar",
+   "prefix_tokens": 130,
+   "longest": 843,
+   "total": 982,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-05617",
+   "source": "ledgar",
+   "prefix_tokens": 77,
+   "longest": 790,
+   "total": 929,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-05651",
+   "source": "ledgar",
+   "prefix_tokens": 74,
+   "longest": 787,
+   "total": 926,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-05752",
+   "source": "ledgar",
+   "prefix_tokens": 436,
+   "longest": 1149,
+   "total": 1288,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-05899",
+   "source": "ledgar",
+   "prefix_tokens": 281,
+   "longest": 994,
+   "total": 1133,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-05971",
+   "source": "ledgar",
+   "prefix_tokens": 155,
+   "longest": 868,
+   "total": 1007,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-05989",
+   "source": "ledgar",
+   "prefix_tokens": 65,
+   "longest": 778,
+   "total": 917,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-06144",
+   "source": "ledgar",
+   "prefix_tokens": 89,
+   "longest": 802,
+   "total": 941,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-06148",
+   "source": "ledgar",
+   "prefix_tokens": 177,
+   "longest": 890,
+   "total": 1029,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-06153",
+   "source": "ledgar",
+   "prefix_tokens": 75,
+   "longest": 788,
+   "total": 927,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-06309",
+   "source": "ledgar",
+   "prefix_tokens": 148,
+   "longest": 861,
+   "total": 1000,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-06405",
+   "source": "ledgar",
+   "prefix_tokens": 104,
+   "longest": 817,
+   "total": 956,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-06547",
+   "source": "ledgar",
+   "prefix_tokens": 129,
+   "longest": 842,
+   "total": 981,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-06664",
+   "source": "ledgar",
+   "prefix_tokens": 74,
+   "longest": 787,
+   "total": 926,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-06754",
+   "source": "ledgar",
+   "prefix_tokens": 105,
+   "longest": 818,
+   "total": 957,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-06880",
+   "source": "ledgar",
+   "prefix_tokens": 143,
+   "longest": 856,
+   "total": 995,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-06992",
+   "source": "ledgar",
+   "prefix_tokens": 86,
+   "longest": 799,
+   "total": 938,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-07508",
+   "source": "ledgar",
+   "prefix_tokens": 83,
+   "longest": 796,
+   "total": 935,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-07511",
+   "source": "ledgar",
+   "prefix_tokens": 140,
+   "longest": 853,
+   "total": 992,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-07557",
+   "source": "ledgar",
+   "prefix_tokens": 71,
+   "longest": 784,
+   "total": 923,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-07569",
+   "source": "ledgar",
+   "prefix_tokens": 132,
+   "longest": 845,
+   "total": 984,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-07622",
+   "source": "ledgar",
+   "prefix_tokens": 98,
+   "longest": 811,
+   "total": 950,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-07685",
+   "source": "ledgar",
+   "prefix_tokens": 165,
+   "longest": 878,
+   "total": 1017,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-07711",
+   "source": "ledgar",
+   "prefix_tokens": 133,
+   "longest": 846,
+   "total": 985,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-07762",
+   "source": "ledgar",
+   "prefix_tokens": 139,
+   "longest": 852,
+   "total": 991,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-07776",
+   "source": "ledgar",
+   "prefix_tokens": 75,
+   "longest": 788,
+   "total": 927,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-07813",
+   "source": "ledgar",
+   "prefix_tokens": 88,
+   "longest": 801,
+   "total": 940,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-07823",
+   "source": "ledgar",
+   "prefix_tokens": 303,
+   "longest": 1016,
+   "total": 1155,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-07910",
+   "source": "ledgar",
+   "prefix_tokens": 68,
+   "longest": 781,
+   "total": 920,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-07928",
+   "source": "ledgar",
+   "prefix_tokens": 129,
+   "longest": 842,
+   "total": 981,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-07938",
+   "source": "ledgar",
+   "prefix_tokens": 188,
+   "longest": 901,
+   "total": 1040,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-07967",
+   "source": "ledgar",
+   "prefix_tokens": 70,
+   "longest": 783,
+   "total": 922,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-08007",
+   "source": "ledgar",
+   "prefix_tokens": 180,
+   "longest": 893,
+   "total": 1032,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-08009",
+   "source": "ledgar",
+   "prefix_tokens": 219,
+   "longest": 932,
+   "total": 1071,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-08028",
+   "source": "ledgar",
+   "prefix_tokens": 174,
+   "longest": 887,
+   "total": 1026,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-08462",
+   "source": "ledgar",
+   "prefix_tokens": 145,
+   "longest": 858,
+   "total": 997,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-08547",
+   "source": "ledgar",
+   "prefix_tokens": 158,
+   "longest": 871,
+   "total": 1010,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-08756",
+   "source": "ledgar",
+   "prefix_tokens": 165,
+   "longest": 878,
+   "total": 1017,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-08770",
+   "source": "ledgar",
+   "prefix_tokens": 70,
+   "longest": 783,
+   "total": 922,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-08814",
+   "source": "ledgar",
+   "prefix_tokens": 306,
+   "longest": 1019,
+   "total": 1158,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-08819",
+   "source": "ledgar",
+   "prefix_tokens": 470,
+   "longest": 1183,
+   "total": 1322,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-08885",
+   "source": "ledgar",
+   "prefix_tokens": 80,
+   "longest": 793,
+   "total": 932,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-09039",
+   "source": "ledgar",
+   "prefix_tokens": 144,
+   "longest": 857,
+   "total": 996,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-09063",
+   "source": "ledgar",
+   "prefix_tokens": 85,
+   "longest": 798,
+   "total": 937,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-09082",
+   "source": "ledgar",
+   "prefix_tokens": 158,
+   "longest": 871,
+   "total": 1010,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-09136",
+   "source": "ledgar",
+   "prefix_tokens": 156,
+   "longest": 869,
+   "total": 1008,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-09139",
+   "source": "ledgar",
+   "prefix_tokens": 352,
+   "longest": 1065,
+   "total": 1204,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-09258",
+   "source": "ledgar",
+   "prefix_tokens": 98,
+   "longest": 811,
+   "total": 950,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-09266",
+   "source": "ledgar",
+   "prefix_tokens": 366,
+   "longest": 1079,
+   "total": 1218,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-09272",
+   "source": "ledgar",
+   "prefix_tokens": 125,
+   "longest": 838,
+   "total": 977,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-09321",
+   "source": "ledgar",
+   "prefix_tokens": 161,
+   "longest": 874,
+   "total": 1013,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-09413",
+   "source": "ledgar",
+   "prefix_tokens": 141,
+   "longest": 854,
+   "total": 993,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-09439",
+   "source": "ledgar",
+   "prefix_tokens": 114,
+   "longest": 827,
+   "total": 966,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-09464",
+   "source": "ledgar",
+   "prefix_tokens": 201,
+   "longest": 914,
+   "total": 1053,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-09502",
+   "source": "ledgar",
+   "prefix_tokens": 158,
+   "longest": 871,
+   "total": 1010,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-09532",
+   "source": "ledgar",
+   "prefix_tokens": 79,
+   "longest": 792,
+   "total": 931,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-09579",
+   "source": "ledgar",
+   "prefix_tokens": 425,
+   "longest": 1138,
+   "total": 1277,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-09608",
+   "source": "ledgar",
+   "prefix_tokens": 186,
+   "longest": 899,
+   "total": 1038,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-09716",
+   "source": "ledgar",
+   "prefix_tokens": 154,
+   "longest": 867,
+   "total": 1006,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-09801",
+   "source": "ledgar",
+   "prefix_tokens": 157,
+   "longest": 870,
+   "total": 1009,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-09842",
+   "source": "ledgar",
+   "prefix_tokens": 238,
+   "longest": 951,
+   "total": 1090,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  },
+  {
+   "id": "ledgar-09923",
+   "source": "ledgar",
+   "prefix_tokens": 65,
+   "longest": 778,
+   "total": 917,
+   "suffix_tokens": [
+    713,
+    69,
+    70
+   ],
+   "tier": "r1"
+  }
+ ],
+ "skipped": [
+  {
+   "id": "longbench_v2-66f78ecfbb02136c067c2f12",
+   "longest": 15419,
+   "reason": "longest > 4096"
+  },
+  {
+   "id": "longbench_v2-6704a83dbb02136c067cde1b",
+   "longest": 16355,
+   "reason": "longest > 4096"
+  },
+  {
+   "id": "longbench_v2-66fbab85bb02136c067c81dc",
+   "longest": 11409,
+   "reason": "longest > 4096"
+  },
+  {
+   "id": "longbench_v2-66fa7f1dbb02136c067c6e6b",
+   "longest": 16669,
+   "reason": "longest > 4096"
+  },
+  {
+   "id": "longbench_v2-66fe8eb3bb02136c067ca35f",
+   "longest": 15813,
+   "reason": "longest > 4096"
+  },
+  {
+   "id": "longbench_v2-67040276bb02136c067cd8ae",
+   "longest": 14405,
+   "reason": "longest > 4096"
+  },
+  {
+   "id": "longbench_v2-66eae4de5a08c7b9b35dd12d",
+   "longest": 15456,
+   "reason": "longest > 4096"
+  },
+  {
+   "id": "longbench_v2-66ec356a821e116aacb1c22b",
+   "longest": 11010,
+   "reason": "longest > 4096"
+  },
+  {
+   "id": "longbench_v2-66f91f2cbb02136c067c4b1e",
+   "longest": 13071,
+   "reason": "longest > 4096"
+  },
+  {
+   "id": "longbench_v2-66f9625fbb02136c067c5456",
+   "longest": 13402,
+   "reason": "longest > 4096"
+  },
+  {
+   "id": "longbench_v2-66ebe0fb5a08c7b9b35e14f5",
+   "longest": 16381,
+   "reason": "longest > 4096"
+  },
+  {
+   "id": "longbench_v2-66f41e45821e116aacb30ec3",
+   "longest": 13780,
+   "reason": "longest > 4096"
+  },
+  {
+   "id": "longbench_v2-66f37eb9821e116aacb2d295",
+   "longest": 10289,
+   "reason": "longest > 4096"
+  },
+  {
+   "id": "longbench_v2-66ec1de5821e116aacb1adca",
+   "longest": 15518,
+   "reason": "longest > 4096"
+  },
+  {
+   "id": "longbench_v2-66f2b676821e116aacb2b27a",
+   "longest": 14077,
+   "reason": "longest > 4096"
+  },
+  {
+   "id": "longbench_v2-66f6bcf3bb02136c067c2703",
+   "longest": 11187,
+   "reason": "longest > 4096"
+  },
+  {
+   "id": "longbench_v2-66f3abe6821e116aacb2e1d2",
+   "longest": 11329,
+   "reason": "longest > 4096"
+  },
+  {
+   "id": "longbench_v2-66ec25a5821e116aacb1b5d1",
+   "longest": 15157,
+   "reason": "longest > 4096"
+  },
+  {
+   "id": "longbench_v2-66f41348821e116aacb30c89",
+   "longest": 12350,
+   "reason": "longest > 4096"
+  },
+  {
+   "id": "longbench_v2-66f2e0bc821e116aacb2bf37",
+   "longest": 10887,
+   "reason": "longest > 4096"
+  },
+  {
+   "id": "longbench_v2-66f8c6b4bb02136c067c4480",
+   "longest": 13675,
+   "reason": "longest > 4096"
+  },
+  {
+   "id": "longbench_v2-66f245cc821e116aacb28698",
+   "longest": 10437,
+   "reason": "longest > 4096"
+  }
+ ],
+ "ids_sha256": "0ffcde97616f1067636c7bf4b52c26f0beff0ddbf56abaa7392c649c025951c8"
+}
