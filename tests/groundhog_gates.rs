@@ -22,8 +22,8 @@
 //! - `fp4` (native FP4): every `[groundhog_bf16]` gate plus `[groundhog]` e2e, card, top-1 and batch invariance;
 //!   `[groundhog.hidden.*]` is replaced by `[groundhog_bf16.hidden.*]` and reported only.
 //!
-//! The eval gates run through the HTTP server: `reference/groundhog/run_sysone.sh` (`MERGE_EXTRA=--bf16` adds
-//! `[groundhog_bf16.eval]`).
+//! The eval gates run through the HTTP server: `reference/groundhog/run_sysone.sh` (the binding set follows the
+//! server's `nvfp4_gemm`: an fp4 server also binds `[groundhog_bf16.eval]`).
 //! `groundhog_layer_diag` (ignored, not a gate) compares sublayers with the reference's (docs/G0.md).
 //! The candidate's corpus results are written (outside the repo) to
 //! `<sysone-ref>/golden/dev/groundhog/candidates/<name>/corpus.json` in the reference runs' format.

@@ -36,6 +36,10 @@ struct Args {
     no_profile: bool,
     #[arg(long)]
     allow_shared_gpu: bool,
+    /// More engine buckets beyond `--tokens` (not run), e.g. `--extra-buckets 65536` to time small steps in an engine
+    /// sized like the server's default (scratch for a 65k bucket).
+    #[arg(long, value_delimiter = ',')]
+    extra_buckets: Vec<usize>,
 }
 
 const VOCAB: [&str; 16] = [
@@ -90,7 +94,10 @@ fn main() -> Result<()> {
     let note = require_idle_gpu(a.allow_shared_gpu)?;
     println!("# bench_g4: {note}");
     let fe = Frontend::load(&a.model, Limits::default()).context("frontend")?;
-    let opts = EngineOptions { buckets: a.tokens.clone(), warmup: false, ..Default::default() };
+    let mut buckets: Vec<usize> = a.tokens.iter().chain(&a.extra_buckets).copied().collect();
+    buckets.sort_unstable();
+    buckets.dedup();
+    let opts = EngineOptions { buckets, warmup: false, ..Default::default() };
     let t0 = Instant::now();
     let mut e = Gemma4Engine::load(&a.model, &fe.slot_ids, opts)?;
     let (free0, total) = e.memory()?;
