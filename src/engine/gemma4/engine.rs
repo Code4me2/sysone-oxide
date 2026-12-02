@@ -72,6 +72,10 @@ impl Gemma4Engine {
         let fwd = forward::build(&cfg, &weights, slot_ids.len(), &opts.taps)?;
         let mut opts = opts;
         opts.cuda_graphs = false;
+        if let Some(g) = opts.fp4_gemm {
+            // elephant's FP4 down-GEMM choice; gemma4's NVFP4 GEMMs follow SYSONE_G4_FP4_GEMM (reported in /metrics)
+            eprintln!("sysone engine: gemma4 ignores the FP4 down GEMM option {} (see SYSONE_G4_FP4_GEMM)", g.name());
+        }
         if let Some(frac) = opts.memory_fraction {
             ctx.bind_to_thread()?;
             opts.buckets = fit_buckets(&cfg, &fwd, &opts, slot_ids.len(), frac)?;

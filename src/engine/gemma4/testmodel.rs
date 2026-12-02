@@ -6,6 +6,7 @@ use anyhow::{Context as _, Result};
 use half::bf16;
 use std::path::Path;
 
+use crate::engine::gemma4::config::nvfp4_quantization_json;
 use crate::engine::gemma4::cpu_ref::{E2M1, e4m3_to_f32, f32_to_e4m3};
 
 #[derive(Clone, Debug)]
@@ -212,7 +213,7 @@ pub fn write(dir: &Path, s: &TinySpec, seed: u64) -> Result<()> {
                           "sliding_attention": "causal"},
             "head_dim": 256, "n_slots": 256, "readout": "slot_lm"
         },
-        "quantization_config": {"format": "nvfp4-pack-quantized", "quant_method": "compressed-tensors"},
+        "quantization_config": nvfp4_quantization_json(),
         "text_config": {
             "attention_bias": false, "attention_k_eq_v": true, "enable_moe_block": true,
             "final_logit_softcapping": 30.0, "global_head_dim": s.global_head_dim, "head_dim": s.head_dim,

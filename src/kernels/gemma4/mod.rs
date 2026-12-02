@@ -17,7 +17,7 @@
 //! | [`kernels::g4_gather_rows`] | `out[i] = src[idx[i]]` (the answer rows) |
 //! | [`kernels::g4_softcap`] | `tanh(x / cap) · cap` in fp32 (the final logit softcap on the fp32 slot logits) |
 //! | [`head_kernels::g4_head_norm_rope`] | per-head `q_norm`/`k_norm` (weighted) or `v_norm` (no weight), then rotate-half RoPE on bf16 tensors |
-//! | [`attn_kernels::g4_attn`] | SDPA (math backend: fp32 scores and softmax), scale 1.0, GQA, masks from a work list (see [`G4AttnPlan`]) |
+//! | [`attn_kernels::g4_attn`] | SDPA with the reference's FlashAttention / memory-efficient numerics (key blocks, bf16 P), scale 1.0, GQA, masks from a work list (see [`G4AttnPlan`]) |
 //!
 //! Tiles must be powers of two: a row of `N` columns (2816 for groundhog-1) is held in a `[1, NP]` tile, `NP` the next
 //! power of two; loads past `N` read zeros (the partition views pad with zero) and stores past `N` are clipped, so
@@ -670,7 +670,8 @@ pub mod attn_kernels {
     }
 
     /// Masked segment attention for Gemma 4 (no gate), with the reference's SDPA numerics (G0, docs/G0.md): online
-    /// softmax over key blocks of `sb` keys aligned to key position 0 (the reference's kv index), P rounded to bf16
+    /// softmax over key blocks of `sb` keys aligned to key index 0 (the reference's kv index; see
+    /// [`super::G4AttnPlan`] for items whose index 0 is not position 0), P rounded to bf16
     /// before the P·V MMA (`PS = 1`; `PS = 2, 3` split P into more bf16 parts, approximating an fp32 P), the row sum
     /// of the fp32 P, the output divided by it at the end. Grid `(num_items, HK, D / DV)`. A work item is
     /// `q0, q_len, qp0, a_row0, a_lo, a_hi, b_row0, b_lo, b_hi, sb` (see [`super::G4AttnPlan`]): query rows
@@ -942,7 +943,11 @@ pub mod attn_kernels {
 /// runs the prefix forward and the suffix forward separately with keys indexed by position. A sliding layer's
 /// prefix forward of at most `W` tokens passes no mask (`is_causal`) and runs FlashAttention (key blocks of 64);
 /// every other call passes a mask and runs the memory-efficient kernel (key blocks of 128). Both round P to bf16
-/// before P·V and rescale per key block, so the block boundaries (multiples of `sb` in position) are matched.
+/// before P·V and rescale per key block, so the block boundaries (multiples of `sb` in key index) are matched. The
+/// key index is the position except in a sliding layer's suffix forward when the prefix has `P >= W` tokens: the
+/// reference's sliding cache then holds only the last `W - 1` prefix keys, so key index 0 is position `kv0 = P - W +
+/// 1`. Such items are written with every position shifted by `-kv0` (`qp0`, the ranges) and the row bases by `+kv0`,
+/// so the kernel's position-0-aligned blocks are the reference's; `qp0` is therefore a key index, not a position.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct G4AttnPlan {
     /// `[n, G4_WORK_FIELDS]`: `q0, q_len, qp0, a_row0, a_lo, a_hi, b_row0, b_lo, b_hi, sb`; `q_len == 0` marks an
@@ -1001,9 +1006,16 @@ impl G4AttnPlan {
             }
             let parent = (!s.is_prefix()).then(|| segments[s.parent as usize]);
             let sb = match (mask, parent) {
-                (G4Mask::Sliding(w), None) if s.len as usize <= w => SDPA_FLASH_BLOCK,
+                // transformers' `_ignore_causal_mask_sdpa`: no mask (FlashAttention) only while kv_length < W
+                (G4Mask::Sliding(w), None) if (s.len as usize) < w => SDPA_FLASH_BLOCK,
                 _ => SDPA_EFFICIENT_BLOCK,
             } as i64;
+            // Key index 0 of the reference's call, as a position: a sliding layer's cache keeps only the last W - 1
+            // prefix keys (`DynamicSlidingWindowLayer`), so a suffix forward's keys start at position P - (W - 1).
+            let kv0 = match (mask, parent) {
+                (G4Mask::Sliding(w), Some(p)) => (p.len as i64 - (w as i64 - 1)).max(0),
+                _ => 0,
+            };
             let mut q = s.start;
             while q < s.end() {
                 let n = (s.end() - q).min(bm as u32);
@@ -1025,9 +1037,13 @@ impl G4AttnPlan {
                         let (a_lo, a_hi) = (lo.min(plen), hi.min(plen));
                         let (b_lo, b_hi) = (lo.max(s.pos0 as i64), hi);
                         let b_row0 = s.start as i64 - s.pos0 as i64;
-                        let (a_lo, a_hi) = if a_hi > a_lo { (a_lo, a_hi) } else { (0, 0) };
-                        let (b_lo, b_hi) = if b_hi > b_lo { (b_lo, b_hi) } else { (0, 0) };
-                        [q as i64, n as i64, p_first, p.start as i64, a_lo, a_hi, b_row0, b_lo, b_hi, sb]
+                        // Shift every position by kv0 (rows by +kv0) so the kernel's blocks start at key index 0
+                        // of the reference's call; the masks only compare position differences.
+                        let (a_lo, a_hi) = if a_hi > a_lo { (a_lo - kv0, a_hi - kv0) } else { (0, 0) };
+                        let (b_lo, b_hi) = if b_hi > b_lo { (b_lo - kv0, b_hi - kv0) } else { (0, 0) };
+                        debug_assert!(a_lo >= 0 && b_lo >= 0);
+                        [q as i64, n as i64, p_first - kv0, p.start as i64 + kv0, a_lo, a_hi, b_row0 + kv0, b_lo,
+                         b_hi, sb]
                     }
                 };
                 items.push(item.map(|v| v as i32));
@@ -1290,9 +1306,24 @@ mod tests {
             let [q0, n, qp0, a_row0, a_lo, a_hi, b_row0, b_lo, b_hi, sb] = *w else { unreachable!() };
             assert!(sb == SDPA_FLASH_BLOCK as i32 || sb == SDPA_EFFICIENT_BLOCK as i32);
             assert!(a_hi <= b_lo || b_hi <= b_lo, "ranges overlap: {w:?}");
+            // kv0: the item's key-index origin (0, or P - W + 1 for a sliding suffix item whose prefix fills the window)
+            let kv0 = pos[q0 as usize] as i32 - qp0;
+            let seg = &b.segments[seg_of(q0 as usize)];
+            let want_kv0 = match mask {
+                G4Mask::Sliding(w) if !seg.is_prefix() =>
+                    (b.segments[seg.parent as usize].len as i32 - (w as i32 - 1)).max(0),
+                _ => 0,
+            };
+            assert_eq!(kv0, want_kv0, "item {w:?}: key index origin");
+            assert!(a_lo >= 0 && b_lo >= 0, "{w:?}");
+            let want_sb = match mask {
+                G4Mask::Sliding(w) if seg.is_prefix() && (seg.len as usize) < w => SDPA_FLASH_BLOCK,
+                _ => SDPA_EFFICIENT_BLOCK,
+            };
+            assert_eq!(sb, want_sb as i32, "{w:?}");
             for i in 0..n {
                 let row = (q0 + i) as usize;
-                assert_eq!(pos[row] as i32, qp0 + i, "row {row} position");
+                assert_eq!(pos[row] as i32, qp0 + kv0 + i, "row {row} position");
                 seen[row] += 1;
                 let qp = qp0 + i;
                 let mut got = Vec::new();
@@ -1336,8 +1367,8 @@ mod tests {
         b.push_request(&[5; 3], &[(&[6; 17], 2)]).unwrap();
         b.push_request(&[7; 9], &[(&[8; 2], 2)]).unwrap();
         for bm in [4, 16] {
-            for mask in [G4Mask::Sliding(7), G4Mask::Sliding(1), G4Mask::Sliding(64), G4Mask::BlockBidirectional,
-                         G4Mask::Causal] {
+            for mask in [G4Mask::Sliding(7), G4Mask::Sliding(1), G4Mask::Sliding(64), G4Mask::Sliding(40),
+                         G4Mask::Sliding(41), G4Mask::Sliding(9), G4Mask::BlockBidirectional, G4Mask::Causal] {
                 check(&b, mask, bm);
             }
         }

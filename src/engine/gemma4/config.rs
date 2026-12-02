@@ -11,8 +11,7 @@
 //! `num_global_key_value_heads` (default: `num_key_value_heads`). With `attention_k_eq_v` a full layer has no
 //! `v_proj`: v is the k projection's output (before `k_norm` and RoPE).
 
-use crate::engine::config::{CheckpointProfile, QEV_MAX_BRANCH_TOKENS, QEV_MAX_REQUEST_TOKENS, QuantizationConfig,
-                            WeightFormat};
+use crate::engine::config::{CheckpointProfile, QEV_MAX_BRANCH_TOKENS, QEV_MAX_REQUEST_TOKENS, WeightFormat};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::path::Path;
@@ -30,6 +29,72 @@ pub struct G4Rope {
     pub rope_type: String,
     #[serde(default)]
     pub partial_rotary_factor: Option<f64>,
+    /// transformers' `inv_freq /= factor` (proportional RoPE; linear scaling for `default`). Only 1 is implemented.
+    #[serde(default)]
+    pub factor: Option<f64>,
+}
+
+/// One compressed-tensors quantization argument set (`weights`, `input_activations`).
+#[derive(Clone, Debug, Deserialize)]
+pub struct G4QuantArgs {
+    pub num_bits: u32,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub strategy: String,
+    #[serde(default)]
+    pub group_size: Option<u32>,
+    pub symmetric: bool,
+    /// `false`, `true` or `"local"` (compressed-tensors `DynamicType`).
+    #[serde(default)]
+    pub dynamic: serde_json::Value,
+    #[serde(default)]
+    pub scale_dtype: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct G4QuantGroup {
+    #[serde(default)]
+    pub format: Option<String>,
+    pub weights: G4QuantArgs,
+    #[serde(default)]
+    pub input_activations: Option<G4QuantArgs>,
+    #[serde(default)]
+    pub output_activations: Option<serde_json::Value>,
+}
+
+/// `quantization_config` (compressed-tensors). The engine implements exactly the NVFP4 W4A4 scheme of
+/// docs/DESIGN.md §3.1: weights FP4 e2m1, groups of 16 along K, fp8 e4m3 group scales, static; activations the
+/// same with dynamic local (per-call) group scales. Any other scheme is refused at load.
+#[derive(Clone, Debug, Deserialize)]
+pub struct G4QuantizationConfig {
+    pub format: String,
+    #[serde(default)]
+    pub config_groups: std::collections::BTreeMap<String, G4QuantGroup>,
+}
+
+impl G4QuantizationConfig {
+    fn check(&self) -> Result<()> {
+        if self.format != "nvfp4-pack-quantized" {
+            return Ok(()); // refused by `Gemma4Config::profile`
+        }
+        ensure!(!self.config_groups.is_empty(), "quantization_config declares no config_groups");
+        let nvfp4 = |what: &str, a: &G4QuantArgs, dynamic: serde_json::Value| -> Result<()> {
+            ensure!(a.num_bits == 4 && a.kind == "float" && a.strategy == "tensor_group" && a.group_size == Some(16)
+                        && a.symmetric && a.dynamic == dynamic
+                        && a.scale_dtype.as_deref().is_none_or(|d| d == "torch.float8_e4m3fn"),
+                    "{what} quantization {a:?} is not NVFP4 (4-bit float, tensor_group 16, symmetric, dynamic \
+                     {dynamic}, fp8 e4m3 scales)");
+            Ok(())
+        };
+        for (name, g) in &self.config_groups {
+            ensure!(g.format.as_deref().is_none_or(|f| f == self.format), "{name}: format {:?}", g.format);
+            nvfp4(&format!("{name}.weights"), &g.weights, false.into())?;
+            let Some(a) = &g.input_activations else { bail!("{name}: no input_activations (W4A16 is not supported)") };
+            nvfp4(&format!("{name}.input_activations"), a, "local".into())?;
+            ensure!(g.output_activations.as_ref().is_none_or(|o| o.is_null()), "{name}: output activations quantized");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -107,7 +172,7 @@ pub struct Gemma4Config {
     #[serde(default)]
     pub baseten_modeling_overrides: Option<G4Overrides>,
     #[serde(default)]
-    pub quantization_config: Option<QuantizationConfig>,
+    pub quantization_config: Option<G4QuantizationConfig>,
     /// Multimodal placeholder ids (`<|image|>`, `<|audio|>`, `<|video|>`). Served text-only, `Gemma4Model.forward`
     /// replaces them with `text_config.pad_token_id` before the embedding (docs/R1.md).
     #[serde(default)]
@@ -182,10 +247,25 @@ impl Gemma4Config {
                 "sliding rope {:?} unsupported", s);
         let f = &t.rope_parameters.full_attention;
         ensure!(f.rope_type == "proportional" || f.rope_type == "default", "full rope_type {:?} unsupported", f.rope_type);
+        for r in [s, f] {
+            ensure!(r.factor.unwrap_or(1.0) == 1.0, "rope factor {:?} unsupported (inv_freq would be divided by it)",
+                    r.factor);
+        }
+        // The kernels' tile shapes (kernels::gemma4): power-of-two expert count, top-k, head counts, head dims and
+        // query heads per kv head. Refused here rather than at the first launch.
+        ensure!(t.num_experts.is_power_of_two() && t.top_k_experts.is_power_of_two(),
+                "num_experts {} and top_k_experts {} must be powers of two", t.num_experts, t.top_k_experts);
+        ensure!(t.num_attention_heads.is_power_of_two(), "num_attention_heads {} must be a power of two",
+                t.num_attention_heads);
         for l in [self.geom(G4LayerType::SlidingAttention), self.geom(G4LayerType::FullAttention)] {
-            ensure!(t.num_attention_heads % l.kv_heads == 0, "{} heads not divisible by {} kv heads",
+            ensure!(l.kv_heads >= 1 && t.num_attention_heads % l.kv_heads == 0, "{} heads not divisible by {} kv heads",
                     t.num_attention_heads, l.kv_heads);
             ensure!(l.head_dim % 2 == 0, "odd head_dim {}", l.head_dim);
+            ensure!(l.kv_heads.is_power_of_two() && l.head_dim.is_power_of_two(),
+                    "kv heads {} and head_dim {} must be powers of two", l.kv_heads, l.head_dim);
+        }
+        if let Some(q) = &self.quantization_config {
+            q.check()?;
         }
         let Some(o) = self.overrides() else { bail!("config.json declares no modeling_overrides (attention, readout)") };
         ensure!(matches!(o.attention.full_attention.as_str(), "block_bidirectional" | "causal"),
@@ -303,6 +383,20 @@ pub fn rope_inv_freq(theta: f64, d: usize, rotated: usize) -> Vec<f32> {
         .collect()
 }
 
+/// groundhog-1's `quantization_config` without `targets` and `ignore` (the tiny test checkpoint's, and the tests').
+pub fn nvfp4_quantization_json() -> serde_json::Value {
+    let args = |dynamic: serde_json::Value| serde_json::json!({
+        "actorder": null, "block_structure": null, "dynamic": dynamic, "group_size": 16, "num_bits": 4,
+        "observer": "static_minmax", "observer_kwargs": {}, "scale_dtype": "torch.float8_e4m3fn",
+        "strategy": "tensor_group", "symmetric": true, "type": "float", "zp_dtype": null
+    });
+    serde_json::json!({
+        "format": "nvfp4-pack-quantized", "quant_method": "compressed-tensors", "quantization_status": "compressed",
+        "config_groups": {"group_0": {"format": "nvfp4-pack-quantized", "input_activations": args("local".into()),
+                                      "output_activations": null, "weights": args(false.into())}}
+    })
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -318,7 +412,7 @@ pub(crate) mod tests {
                 "attention": {"full_attention": "block_bidirectional", "sliding_attention": "causal"},
                 "head_dim": 256, "n_slots": 256, "readout": "slot_lm"
             },
-            "quantization_config": {"format": "nvfp4-pack-quantized"},
+            "quantization_config": nvfp4_quantization_json(),
             "image_token_id": 258880, "audio_token_id": 258881, "video_token_id": 258884,
             "text_config": {
                 "pad_token_id": 0,
@@ -391,6 +485,27 @@ pub(crate) mod tests {
         assert!(mutate(&|j| j["baseten_modeling_overrides"]["attention"]["sliding_attention"] = "block_bidirectional".into())
             .is_err());
         assert!(mutate(&|j| { j.as_object_mut().unwrap().remove("baseten_modeling_overrides"); }).is_err());
+        // RoPE scaling and kernel shape constraints are refused at load, not at the first launch
+        assert!(mutate(&|j| j["text_config"]["rope_parameters"]["full_attention"]["factor"] = 8.0.into()).is_err());
+        assert!(mutate(&|j| j["text_config"]["rope_parameters"]["sliding_attention"]["factor"] = 2.0.into()).is_err());
+        assert!(mutate(&|j| j["text_config"]["rope_parameters"]["full_attention"]["factor"] = 1.0.into()).is_ok());
+        assert!(mutate(&|j| j["text_config"]["num_experts"] = 96.into()).is_err());
+        assert!(mutate(&|j| j["text_config"]["top_k_experts"] = 6.into()).is_err());
+        assert!(mutate(&|j| j["text_config"]["num_attention_heads"] = 24.into()).is_err());
+        assert!(mutate(&|j| j["text_config"]["global_head_dim"] = 384.into()).is_err());
+        // the activation scheme is NVFP4 W4A4 with dynamic local scales
+        let qa = |k: &'static str, v: serde_json::Value| move |j: &mut serde_json::Value| {
+            j["quantization_config"]["config_groups"]["group_0"]["input_activations"][k] = v.clone();
+        };
+        assert!(mutate(&qa("dynamic", true.into())).is_err());
+        assert!(mutate(&qa("group_size", 32.into())).is_err());
+        assert!(mutate(&qa("strategy", "tensor".into())).is_err());
+        assert!(mutate(&qa("scale_dtype", "torch.bfloat16".into())).is_err());
+        assert!(mutate(&|j| j["quantization_config"]["config_groups"]["group_0"]["weights"]["num_bits"] = 8.into())
+            .is_err());
+        assert!(mutate(&|j| j["quantization_config"]["config_groups"]["group_0"]["input_activations"] =
+            serde_json::Value::Null).is_err());
+        assert!(mutate(&|j| { j["quantization_config"].as_object_mut().unwrap().remove("config_groups"); }).is_err());
         let mut j = groundhog_json();
         j.as_object_mut().unwrap().remove("quantization_config");
         let c: Gemma4Config = serde_json::from_value(j).unwrap();

@@ -426,8 +426,9 @@ impl Layout {
 }
 
 /// Attention of `q [T, hq·d]` over `k`, `v [T, hk·d]` (scale `scale`), bf16 output `[T, hq·d]`, with the numerics of
-/// the reference's SDPA kernels (`crate::kernels::gemma4::G4AttnPlan`): keys in blocks of `sb` positions (64 for a
-/// sliding layer's prefix row whose prefix fits the window, FlashAttention; else 128, the memory-efficient kernel),
+/// the reference's SDPA kernels (`crate::kernels::gemma4::G4AttnPlan`): keys in blocks of `sb` key indices (64 for a
+/// sliding layer's prefix row whose prefix is shorter than the window, FlashAttention; else 128, the
+/// memory-efficient kernel; key index 0 is position `P - W + 1` for a sliding suffix row whose prefix has `P >= W`),
 /// per block the running maximum `m` (of `s · log2 e`), `p = exp2(s · log2 e - m)` in f32, the row sum of the f32
 /// `p`, P·V with `p` rounded to bf16, the accumulator rescaled per block; the output divided by the sum.
 #[allow(clippy::too_many_arguments)]
@@ -439,9 +440,16 @@ pub fn attention(q: &[f32], k: &[f32], v: &[f32], t: usize, hq: usize, hk: usize
     out.par_chunks_mut(hq * d).enumerate().for_each(|(r, o)| {
         let mut keys: Vec<usize> = (0..t).filter(|&kr| lay.visible(r, kr, mask)).collect();
         keys.sort_by_key(|&kr| lay.pos[kr]);
+        // FlashAttention (no mask) only while the sliding prefix forward's kv_length < W (`_ignore_causal_mask_sdpa`)
         let sb = match mask {
-            Mask::Sliding(w) if lay.is_prefix[r] && lay.plen[r] as usize <= w => 64u32,
+            Mask::Sliding(w) if lay.is_prefix[r] && (lay.plen[r] as usize) < w => 64u32,
             _ => 128u32,
+        };
+        // Key index 0 of the reference's call, as a position: a sliding suffix forward sees only the last W - 1
+        // prefix keys (`DynamicSlidingWindowLayer`), so its blocks start at position P - (W - 1).
+        let kv0 = match mask {
+            Mask::Sliding(w) if !lay.is_prefix[r] => (lay.plen[r] as i64 - (w as i64 - 1)).max(0) as u32,
+            _ => 0,
         };
         let sl = scale * L2E;
         for h in 0..hq {
@@ -458,9 +466,9 @@ pub fn attention(q: &[f32], k: &[f32], v: &[f32], t: usize, hq: usize, hk: usize
             let mut acc = vec![0f32; d];
             let mut i = 0;
             while i < keys.len() {
-                let blk = lay.pos[keys[i]] / sb;
+                let blk = (lay.pos[keys[i]] - kv0) / sb;
                 let mut e = i;
-                while e < keys.len() && lay.pos[keys[e]] / sb == blk {
+                while e < keys.len() && (lay.pos[keys[e]] - kv0) / sb == blk {
                     e += 1;
                 }
                 let m_blk = sc[i..e].iter().cloned().fold(-1.0e30f32, f32::max);
@@ -764,5 +772,77 @@ mod tests {
         assert_eq!(a.taps.len(), 10);
         assert_eq!(a.logits[2], b.logits[0]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The reference's two SDPA calls written out as transformers makes them, independently of [`Layout`]: the prefix
+    /// forward over keys `0..P`, and the suffix forward over the sliding cache's last `W - 1` prefix keys (all of them
+    /// for a full layer) followed by the suffix, keys indexed from 0 in call order; blocks of 64 (no mask:
+    /// FlashAttention, only for a sliding prefix forward with P < W) or 128 call indices. [`attention`] must equal it
+    /// bit for bit, which pins the block origin (`P - W + 1` for a sliding suffix row with `P >= W`) and the
+    /// FlashAttention threshold (`P < W`, `_ignore_causal_mask_sdpa`'s `kv_length >= local_attention_size`).
+    #[test]
+    fn attention_blocks_follow_the_reference_calls() {
+        const L2E: f32 = std::f32::consts::LOG2_E;
+        // one query head row over keys given in call order (position, key, value); bf16 P, fp32 sums
+        let call = |q: &[f32], keys: &[(u32, &[f32], &[f32])], qpos: u32, w: Option<usize>, sb: usize| -> Vec<f32> {
+            let d = q.len();
+            let vis = |kp: u32| kp <= qpos && w.is_none_or(|w| (kp as i64) > qpos as i64 - w as i64);
+            let (mut m, mut l, mut acc) = (-1.0e30f32, 0f32, vec![0f32; d]);
+            for blk in keys.chunks(sb) {
+                let sc: Vec<Option<f32>> = blk
+                    .iter()
+                    .map(|(kp, k, _)| vis(*kp).then(|| q.iter().zip(*k).map(|(a, b)| *a as f64 * *b as f64).sum::<f64>() as f32))
+                    .collect();
+                if sc.iter().all(|x| x.is_none()) {
+                    continue;
+                }
+                let m_blk = sc.iter().flatten().cloned().fold(-1.0e30f32, f32::max);
+                let m_new = m.max(m_blk * L2E);
+                let alpha = (m - m_new).exp2();
+                let p: Vec<f32> = sc.iter().map(|x| x.map_or(0.0, |x| (x * L2E - m_new).exp2())).collect();
+                l = l * alpha + p.iter().sum::<f32>();
+                for j in 0..d {
+                    let pv: f64 = p.iter().zip(blk).map(|(pp, (_, _, v))| bf(*pp) as f64 * v[j] as f64).sum();
+                    acc[j] = (acc[j] as f64 * alpha as f64 + pv as f32 as f64) as f32;
+                }
+                m = m_new;
+            }
+            acc.iter().map(|a| bf(a / l)).collect()
+        };
+        let d = 8;
+        let mut x = 0x9e3779b97f4a7c15u64;
+        let mut rnd = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            bf(((x >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 2.0)
+        };
+        let w = 200usize;
+        for (plen, slen) in [(w - 2, 90), (w - 1, 90), (w, 90), (w + 77, 90), (2 * w + 5, 150), (60, 100)] {
+            let mut b = DecisionBatch::default();
+            b.push_request(&vec![1; plen], &[(&vec![2; slen], 2)]).unwrap();
+            let lay = Layout::new(&b);
+            let t = b.num_tokens();
+            let q: Vec<f32> = (0..t * d).map(|_| rnd()).collect();
+            let k: Vec<f32> = (0..t * d).map(|_| rnd()).collect();
+            let v: Vec<f32> = (0..t * d).map(|_| rnd()).collect();
+            let row = |a: &[f32], r: usize| a[r * d..(r + 1) * d].to_vec();
+            let kv: Vec<(u32, Vec<f32>, Vec<f32>)> = (0..t).map(|r| (lay.pos[r], row(&k, r), row(&v, r))).collect();
+            for (mask, win) in [(Mask::Sliding(w), Some(w)), (Mask::Causal, None)] {
+                let got = attention(&q, &k, &v, t, 1, 1, d, 1.0, &lay, mask);
+                for r in 0..t {
+                    let (keys, sb): (Vec<_>, usize) = if r < plen {
+                        let flash = win.is_some_and(|w| plen < w);
+                        (kv[..plen].iter().collect(), if flash { 64 } else { 128 })
+                    } else {
+                        let first = win.map_or(0, |w| plen.saturating_sub(w - 1));
+                        (kv[first..].iter().collect(), 128)
+                    };
+                    let keys: Vec<(u32, &[f32], &[f32])> = keys.iter().map(|(p, k, v)| (*p, &k[..], &v[..])).collect();
+                    let want = call(&row(&q, r), &keys, lay.pos[r], win, sb);
+                    assert_eq!(&got[r * d..(r + 1) * d], &want[..], "P {plen} {mask:?} row {r}");
+                }
+            }
+        }
     }
 }

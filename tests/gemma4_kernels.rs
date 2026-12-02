@@ -380,6 +380,10 @@ fn attention_matches_cpu_reference_for_every_mask() {
         (16usize, 8usize, 256usize, G4Mask::Sliding(32)),
         (16, 8, 256, G4Mask::Sliding(1)),
         (16, 8, 256, G4Mask::Sliding(160)),
+        // prefix 150 == W (masked, 128-key blocks; suffix keys from position 1) and prefix 70 == W - 1 (FlashAttention
+        // blocks; the 150-token prefix's suffixes start at position 80)
+        (16, 8, 256, G4Mask::Sliding(150)),
+        (16, 8, 256, G4Mask::Sliding(71)),
         (16, 2, 512, G4Mask::BlockBidirectional),
         (16, 2, 512, G4Mask::Causal),
         (4, 2, 256, G4Mask::Sliding(24)),
@@ -428,7 +432,38 @@ fn attention_matches_cpu_reference_for_every_mask() {
         let tight = violations(&name, &got, &want, d, 2f32.powi(-12));
         assert!(tight as f64 <= 1e-4 * got.len() as f64, "{mask:?}: {tight} outputs over the tight bound");
         assert_eq!(violations(&name, &got, &want, d, 2f32.powi(-6)), 0, "{mask:?}");
+        // Independently of the block emulation: exact (f64) softmax attention over the mask's definition. bf16 P
+        // and per-block rescaling keep the outputs within 2^-6 of the row maximum of it; a wrong mask, window edge
+        // or key range would not.
+        let exact = exact_attention(&q, &k, &v, t, hq, hk, d, &lay, m);
+        assert_eq!(violations(&format!("{name} vs f64"), &got, &exact, d, 2f32.powi(-6)), 0, "{mask:?} vs f64");
     }
+}
+
+/// Softmax attention in f64 over [`Layout::visible`] (scale 1.0), no blocks and no intermediate rounding.
+#[allow(clippy::too_many_arguments)]
+fn exact_attention(q: &[f32], k: &[f32], v: &[f32], t: usize, hq: usize, hk: usize, d: usize, lay: &Layout, m: Mask)
+    -> Vec<f32> {
+    let mut out = vec![0f32; t * hq * d];
+    for r in 0..t {
+        let keys: Vec<usize> = (0..t).filter(|&kr| lay.visible(r, kr, m)).collect();
+        for h in 0..hq {
+            let kh = h / (hq / hk);
+            let qv = &q[(r * hq + h) * d..(r * hq + h + 1) * d];
+            let sc: Vec<f64> = keys
+                .iter()
+                .map(|&kr| qv.iter().zip(&k[(kr * hk + kh) * d..]).map(|(a, b)| *a as f64 * *b as f64).sum())
+                .collect();
+            let mx = sc.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+            let p: Vec<f64> = sc.iter().map(|x| (x - mx).exp()).collect();
+            let l: f64 = p.iter().sum();
+            for j in 0..d {
+                let o: f64 = p.iter().zip(&keys).map(|(pp, &kr)| pp * v[(kr * hk + kh) * d + j] as f64).sum();
+                out[(r * hq + h) * d + j] = (o / l) as f32;
+            }
+        }
+    }
+    out
 }
 
 #[test]

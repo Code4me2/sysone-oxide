@@ -32,7 +32,7 @@ fi
 mkdir -p "$LOG"
 [ -x "$BIN" ] || { echo "build first: cargo build --release --bin sysone"; exit 1; }
 python3 -I - "$LOG/build.json" "$(git -C "$REPO" rev-parse HEAD)" \
-  "$(git -C "$REPO" status --porcelain --untracked-files=no -- src Cargo.toml Cargo.lock | wc -l)" \
+  "$(git -C "$REPO" status --porcelain --untracked-files=all -- src build.rs Cargo.toml Cargo.lock | wc -l)" \
   "$(sha256sum "$BIN" | cut -d' ' -f1)" "${SERVER_ARGS[*]}" "$MODEL" <<'PY'
 import json, sys
 out, sha, dirty, bin_sha, args, model = sys.argv[1:]
