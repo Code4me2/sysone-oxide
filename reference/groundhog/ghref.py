@@ -9,6 +9,9 @@ compressed-tensors (dequant.py), activations fake-quantized at run time by compr
     activation QDQ only, as `run_compressed=False` leaves a decompressed module);
   - experts: transformers' `grouped_mm_experts_forward` with the QDQ inserted where each expert's Linear would
     quantize its routed rows (input of gate/up, input of down), using that expert's scales.
+B1 (docs/B1.md) adds a bf16 mode (`weights="bf16"`): the same engine, path, mask, readout and taps on the unquantized
+source checkpoint baselabs/groundhog-1@f4e4a46e (no weight dequant, no activation fake-quant), loaded from the view
+directory bf16_view.py builds (the source shards symlinked, readout.json with the trained mask added as for QDQ).
 TF32 is off. Everything runs with the groundhog venv, isolated:
     /home/velvet/Desktop/sysone-ref/venv-groundhog/bin/python -I reference/groundhog/<x>.py
 """
@@ -27,6 +30,13 @@ UPSTREAM = REF / "groundhog-upstream"
 MODELS = Path(os.environ.get("SYSONE_MODELS", "/home/velvet/Desktop/hf_models"))
 NVFP4_MODEL = MODELS / "groundhog-1-nvfp4"
 QDQ_MODEL = REF / "groundhog-1-qdq"
+# B1: the unquantized source checkpoint (hf download baselabs/groundhog-1 --revision BF16_REVISION) and the reference
+# view of it (bf16_view.py): source files symlinked, readout.json + "attention": "noncausal", provenance.json.
+BF16_SOURCE = MODELS / "groundhog-1-bf16"
+BF16_REVISION = "f4e4a46e0f7f14499dc1e5b080e3b50f2333ded8"
+BF16_MODEL = REF / "groundhog-1-bf16-ref"
+# weights mode -> (model directory, activation QDQ, run-name prefix): R1's runs are gh_*, B1's bf16 runs bf_*
+WEIGHTS = {"qdq": (QDQ_MODEL, True, "gh_"), "bf16": (BF16_MODEL, False, "bf_")}
 GOLDEN_BIN = REF / "golden" / "dev" / "groundhog"
 REPO = Path(__file__).resolve().parent.parent.parent
 GOLDEN = REPO / "tests" / "golden" / "dev" / "groundhog"
@@ -185,9 +195,15 @@ def install_qdq(model, qdq_path: Path = QDQ_MODEL / "qdq.safetensors") -> dict:
             "tensor_group 16, fp8 e4m3 group scales under each projection's static input_global_scale"}
 
 
-def load_engine(fork_mode: str, device: str = "cuda:0", model: Path = QDQ_MODEL, qdq: bool = True):
-    """The patched qev DecisionEngine as serve.patch builds it (bf16 weights, fp32 head), then the W4A4 QDQ."""
+def load_engine(fork_mode: str, device: str = "cuda:0", model: Path | None = None, qdq: bool | None = None,
+                weights: str = "qdq"):
+    """The patched qev DecisionEngine as serve.patch builds it (bf16 weights, fp32 head), then the W4A4 QDQ
+    (weights="qdq", R1) or nothing (weights="bf16", B1: the unquantized source checkpoint)."""
+    wdir, wqdq, _ = WEIGHTS[weights]
+    model = wdir if model is None else model
+    qdq = wqdq if qdq is None else qdq
     numerics_off()
+    import torch
     from qev.engine import DecisionEngine
 
     engine = DecisionEngine(str(model), device=device, dtype="bfloat16", fork_mode=fork_mode)
@@ -197,6 +213,16 @@ def load_engine(fork_mode: str, device: str = "cuda:0", model: Path = QDQ_MODEL,
     tc = engine.model.config.get_text_config()
     assert tc._attn_implementation == "sdpa" and engine.model.config._experts_implementation == "grouped_mm"
     engine.info.extra["qdq"] = install_qdq(engine.model) if qdq else None
+    if weights == "bf16":
+        # nothing of R1's W4A4 may be attached: plain nn.Linear MLPs, transformers' own grouped_mm experts
+        from transformers.integrations import moe
+
+        lm = engine.model.model.language_model
+        for layer in lm.layers:
+            assert not hasattr(layer.mlp.gate_proj, "input_global_scale") and not hasattr(layer.experts, "_qdq_in")
+            assert "forward" not in vars(layer.experts)
+        assert moe.ALL_EXPERTS_FUNCTIONS["grouped_mm"] is moe.grouped_mm_experts_forward
+        assert all(p.dtype in (torch.bfloat16, torch.float32) for p in lm.parameters())
     return engine
 
 
@@ -273,13 +299,13 @@ def set_path(engine, path: str) -> None:
         raise ValueError(path)
 
 
-def provenance(extra: dict | None = None) -> dict:
+def provenance(extra: dict | None = None, weights: str = "qdq") -> dict:
     import compressed_tensors
     import torch
     import transformers
 
     patch = UPSTREAM / "serve.patch"
-    qprov = QDQ_MODEL / "provenance.json"
+    qprov = WEIGHTS[weights][0] / "provenance.json"
     return {
         "tier": "dev (GB10)",
         "arch": platform.machine(),
@@ -290,12 +316,15 @@ def provenance(extra: dict | None = None) -> dict:
         "transformers": transformers.__version__,
         "compressed_tensors": compressed_tensors.__version__,
         "attn_implementation": "sdpa",
-        "experts_implementation": "grouped_mm (+ per-expert activation QDQ, ghref._qdq_experts_forward)",
+        "weights": weights,
+        "experts_implementation": "grouped_mm (+ per-expert activation QDQ, ghref._qdq_experts_forward)"
+                                  if weights == "qdq" else "grouped_mm (transformers, unmodified)",
         "onejev": f"{ONEJEV_COMMIT} + groundhog-1 serve.patch",
         "serve_patch_sha256": sha256_file(patch) if patch.exists() else None,
         # runs before 2026-12-02 recorded the NVFP4 source hashes under the key "qdq_checkpoint"; the derived
         # QDQ shards' own hashes are in tests/golden/dev/groundhog/qdq_checkpoint.json
         "source_checkpoint_sha256": json.loads(qprov.read_text())["source_sha256"] if qprov.exists() else None,
+        # the derived model directory's provenance.json (QDQ: groundhog-1-qdq; bf16: groundhog-1-bf16-ref)
         "qdq_checkpoint_provenance_sha256": sha256_file(qprov) if qprov.exists() else None,
         "harness_sha256": {f"groundhog/{p.name}": sha256_file(p) for p in sorted(Path(__file__).parent.glob("*.py"))},
         "numerics": numerics_off(),
