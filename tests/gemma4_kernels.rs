@@ -16,7 +16,7 @@ use cutile::prelude::*;
 use sysone::contract::DecisionBatch;
 use sysone::engine::gemma4::config::rope_inv_freq;
 use sysone::engine::gemma4::cpu_ref::{self as cr, HostLinear, Layout, Mask, bf};
-use sysone::kernels::gemma4::{self as gk, G4AttnArgs, G4AttnPlan, G4AttnTiles, G4Mask};
+use sysone::kernels::gemma4::{self as gk, G4Attn1Tiles, G4AttnArgs, G4AttnPlan, G4AttnTiles, G4Mask};
 use sysone::kernels::nvfp4::{self, RawAlpha};
 
 struct Rng(u64);
@@ -197,6 +197,70 @@ fn norms_scale_gather_softcap_match_cpu() {
     assert!(mx < 4e-7);
 }
 
+/// The fused norm kernels (G2) against the separate ones they replace: bit-identical outputs (G1's numerics are
+/// kept exactly, so the default mode's results do not move).
+#[test]
+fn fused_norms_equal_separate_kernels() {
+    let s = stream();
+    let mut rng = Rng(43);
+    for &(t, n) in &[(300usize, 2816usize), (37, 256)] {
+        let o_in = rng.rows(t, n, 3.0);
+        let r0 = rng.rows(t, n, 4.0);
+        let (wp, wf, wf2, sc) = (rng.vals(n, 0.2, 3.0), rng.vals(n, 0.2, 3.0), rng.vals(n, 0.2, 3.0), rng.vals(n, 20.0, 40.0));
+        let (igs, root) = (63.0f32, (n as f64).powf(-0.5) as f32);
+        let (od, wpd, wfd, wf2d, scd) = (up_bf(&o_in, &[t, n]), up_bf(&wp, &[n]), up_bf(&wf, &[n]), up_bf(&wf2, &[n]),
+                                         up_bf(&sc, &[n]));
+        // Separate: add_norm, rms_norm_nvfp4, router_norm, rms_norm.
+        let r_a = up_bf(&r0, &[t, n]);
+        gk::add_norm(&r_a, &od, &wpd, t, EPS).unwrap().sync_on(&s).unwrap();
+        let (q_a, s_a) = (zeros::<f4e2m1fnx2>(&[t, n / 2]), zeros::<f8e4m3fn>(&[t, n / 16]));
+        gk::rms_norm_nvfp4(&q_a, &s_a, &r_a, &wfd, igs, t, EPS).unwrap().sync_on(&s).unwrap();
+        let rn_a = zeros::<bf16>(&[t, n]);
+        gk::router_norm(&rn_a, &r_a, &scd, root, t, EPS).unwrap().sync_on(&s).unwrap();
+        let xe_a = zeros::<bf16>(&[t, n]);
+        gk::rms_norm(&xe_a, &r_a, &wf2d, true, t, EPS).unwrap().sync_on(&s).unwrap();
+        // Fused.
+        let r_b = up_bf(&r0, &[t, n]);
+        let (q_b, s_b) = (zeros::<f4e2m1fnx2>(&[t, n / 2]), zeros::<f8e4m3fn>(&[t, n / 16]));
+        let (rn_b, xe_b) = (zeros::<bf16>(&[t, n]), zeros::<bf16>(&[t, n]));
+        gk::post_attn(&r_b, &od, &wpd, &q_b, &s_b, &wfd, igs, &rn_b, &scd, root, &xe_b, &wf2d, t, EPS)
+            .unwrap()
+            .sync_on(&s)
+            .unwrap();
+        let bits = |v: Vec<f32>| v.iter().map(|x| x.to_bits()).collect::<Vec<u32>>();
+        assert_eq!(bits(host_bf(&r_a)), bits(host_bf(&r_b)), "post_attn residual [{n}]");
+        let raw = |q: &T<f4e2m1fnx2>| -> Vec<u8> {
+            let v = host(q);
+            // SAFETY: f4e2m1fnx2 is one byte.
+            unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len()).to_vec() }
+        };
+        let raw8 = |q: &T<f8e4m3fn>| -> Vec<u8> {
+            let v = host(q);
+            unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len()).to_vec() }
+        };
+        assert_eq!(raw(&q_a), raw(&q_b), "post_attn NVFP4 values [{n}]");
+        assert_eq!(raw8(&s_a), raw8(&s_b), "post_attn NVFP4 scales [{n}]");
+        assert_eq!(bits(host_bf(&rn_a)), bits(host_bf(&rn_b)), "post_attn router input [{n}]");
+        assert_eq!(bits(host_bf(&xe_a)), bits(host_bf(&xe_b)), "post_attn experts' input [{n}]");
+        // ffn_out + rms_norm vs ffn_out_norm.
+        let (a, b) = (rng.rows(t, n, 2.0), rng.rows(t, n, 0.5));
+        let (w1, w2, wn) = (rng.vals(n, 0.2, 2.0), rng.vals(n, 0.2, 2.0), rng.vals(n, 0.2, 2.0));
+        let (ad, bd, w1d, w2d, wnd) = (up_bf(&a, &[t, n]), up_bf(&b, &[t, n]), up_bf(&w1, &[n]), up_bf(&w2, &[n]),
+                                       up_bf(&wn, &[n]));
+        let ls = bf(0.6953125);
+        let r_a = up_bf(&r0, &[t, n]);
+        gk::ffn_out(&r_a, &ad, &bd, &w1d, &w2d, &wpd, ls, t, EPS).unwrap().sync_on(&s).unwrap();
+        let hn_a = zeros::<bf16>(&[t, n]);
+        gk::rms_norm(&hn_a, &r_a, &wnd, true, t, EPS).unwrap().sync_on(&s).unwrap();
+        let r_b = up_bf(&r0, &[t, n]);
+        let hn_b = zeros::<bf16>(&[t, n]);
+        gk::ffn_out_norm(&r_b, &ad, &bd, &w1d, &w2d, &wpd, ls, &hn_b, &wnd, t, EPS).unwrap().sync_on(&s).unwrap();
+        assert_eq!(bits(host_bf(&r_a)), bits(host_bf(&r_b)), "ffn_out_norm residual [{n}]");
+        assert_eq!(bits(host_bf(&hn_a)), bits(host_bf(&hn_b)), "ffn_out_norm next input norm [{n}]");
+        println!("fused norms [{t} x {n}]: bit-identical to the separate kernels");
+    }
+}
+
 /// Unpack NVFP4 bytes into nibbles.
 fn nibbles(p: &[u8]) -> Vec<u8> {
     p.iter().flat_map(|b| [b & 0xf, b >> 4]).collect()
@@ -360,6 +424,51 @@ fn head_norm_rope_matches_cpu() {
     }
 }
 
+/// RoPE at long-context positions (G2): angles `pos · inv_freq` up to ~262k radians need an accurate range
+/// reduction in `cos`/`sin` (the reference's fp32 `cosf`/`sinf`); the bf16-rounded cos/sin must match the CPU's.
+#[test]
+fn head_norm_rope_at_long_positions() {
+    let s = stream();
+    let mut rng = Rng(5);
+    let pos: Vec<i32> = [0i32, 1, 1023, 1024, 4095, 32767, 65535, 65536, 100_003, 131_071, 131_072, 200_000, 262_143]
+        .iter()
+        .copied()
+        .chain((0..51).map(|i| 1000 + i * 5113))
+        .collect();
+    let t = pos.len();
+    for &(h, d, theta, rot) in &[(16usize, 256usize, 1e4f64, 128usize), (16, 512, 1e6, 64)] {
+        let c = h * d;
+        let x = rng.rows(t, c, 1.0);
+        let w = rng.vals(d, 0.05, 1.5);
+        let inv = rope_inv_freq(theta, d, rot);
+        let o = zeros::<bf16>(&[t, c]);
+        let xd = up_bf(&x, &[t, c]);
+        let (wd, pd, id) = (up_bf(&w, &[d]), up(pos.clone(), &[t]), up(inv.clone(), &[d / 2]));
+        unsafe {
+            gk::g4_head_norm_rope(o.device_pointer(), xd.device_pointer(), c, t, h, d, &wd, true, true, &pd, &id, EPS)
+                .unwrap()
+                .sync_on(&s)
+                .unwrap()
+        };
+        let mut want = Vec::new();
+        for r in 0..t {
+            want.extend(cr::head_norm_rope(&x[r * c..(r + 1) * c], h, d, Some(&w[..]), Some((&inv[..], pos[r] as u32)), EPS));
+        }
+        let got = host_bf(&o);
+        let (mx, f) = compare(&format!("head_norm_rope long positions h={h} d={d}"), &got, &want);
+        // Per position: the worst ulp distance (a wrong range reduction shows at the large positions first).
+        for r in 0..t {
+            let w = (0..c).map(|j| ulps(got[r * c + j], want[r * c + j])).max().unwrap();
+            if w > 1 {
+                println!("  position {}: {w} ulp", pos[r]);
+            }
+        }
+        // Measured: one output of 262,144 at 2 ulp (position 67,469; a bf16 cos/sin rounding tie), the rest <= 1; a
+        // range-reduction error at large angles would move whole rows by many ulps.
+        assert!(mx <= 2 && f < 1e-3, "max {mx} ulp, {f}");
+    }
+}
+
 /// A packed tree with long prefixes (several sliding windows) and short suffixes.
 fn tree() -> DecisionBatch {
     let mut b = DecisionBatch::default();
@@ -437,6 +546,306 @@ fn attention_matches_cpu_reference_for_every_mask() {
         // or key range would not.
         let exact = exact_attention(&q, &k, &v, t, hq, hk, d, &lay, m);
         assert_eq!(violations(&format!("{name} vs f64"), &got, &exact, d, 2f32.powi(-6)), 0, "{mask:?} vs f64");
+    }
+}
+
+/// Run the single-pass `g4_attn1` over `b` (one launch per key block size), output `[T, hq·d]`.
+#[allow(clippy::too_many_arguments)]
+fn run_attn1(b: &DecisionBatch, q: &T<bf16>, k: &T<bf16>, v: &T<bf16>, hq: usize, hk: usize, d: usize, mask: G4Mask,
+             tiles: G4Attn1Tiles, extra_items: usize) -> T<bf16> {
+    let s = stream();
+    let t = b.num_tokens();
+    let o = zeros::<bf16>(&[t, hq * d]);
+    let plan = G4AttnPlan::new(&b.segments, tiles.bm, mask);
+    for sb in [gk::SDPA_FLASH_BLOCK, gk::SDPA_EFFICIENT_BLOCK] {
+        let mut p = plan.with_block(sb);
+        if p.num_items() == 0 {
+            continue;
+        }
+        let items = p.num_items() + extra_items;
+        p.pad_to(items);
+        let work = up(p.work.clone(), &[p.work.len()]);
+        let args = G4AttnArgs { out: o.device_pointer(), q: q.device_pointer(), k: k.device_pointer(),
+                                v: v.device_pointer(), work: work.device_pointer(), num_items: items, heads: hq,
+                                kv_heads: hk, head_dim: d, scale: 1.0, causal: mask.causal(), window: mask.window() };
+        unsafe { gk::g4_attn1(args, tiles, sb).unwrap().sync_on(&s).unwrap() };
+    }
+    o
+}
+
+/// The single-pass kernel with its own key block `bn` for every item (the fast numerics: online softmax per `bn`
+/// keys aligned to the key index, whatever the reference's block), one launch.
+#[allow(clippy::too_many_arguments)]
+fn run_attn1_fast(b: &DecisionBatch, q: &T<bf16>, k: &T<bf16>, v: &T<bf16>, hq: usize, hk: usize, d: usize,
+                  mask: G4Mask, tiles: G4Attn1Tiles, bn: usize) -> T<bf16> {
+    let s = stream();
+    let t = b.num_tokens();
+    let o = zeros::<bf16>(&[t, hq * d]);
+    let p = G4AttnPlan::new(&b.segments, tiles.bm, mask);
+    let items = p.num_items();
+    let work = up(p.work.clone(), &[p.work.len()]);
+    let args = G4AttnArgs { out: o.device_pointer(), q: q.device_pointer(), k: k.device_pointer(),
+                            v: v.device_pointer(), work: work.device_pointer(), num_items: items, heads: hq,
+                            kv_heads: hk, head_dim: d, scale: 1.0, causal: mask.causal(), window: mask.window() };
+    unsafe { gk::g4_attn1(args, tiles, bn).unwrap().sync_on(&s).unwrap() };
+    o
+}
+
+/// The single-pass kernel (G2) against the same CPU reference and the independent f64 softmax as `g4_attn`, at
+/// the engine's tiles and at other tile shapes.
+#[test]
+fn attention1_matches_cpu_reference_for_every_mask() {
+    let mut rng = Rng(31);
+    let b = tree();
+    let t = b.num_tokens();
+    let lay = Layout::new(&b);
+    for &(hq, hk, d, mask) in &[
+        (16usize, 8usize, 256usize, G4Mask::Sliding(32)),
+        (16, 8, 256, G4Mask::Sliding(1)),
+        (16, 8, 256, G4Mask::Sliding(160)),
+        (16, 8, 256, G4Mask::Sliding(150)),
+        (16, 8, 256, G4Mask::Sliding(71)),
+        (16, 2, 512, G4Mask::BlockBidirectional),
+        (16, 2, 512, G4Mask::Causal),
+        (4, 2, 256, G4Mask::Sliding(24)),
+        (4, 1, 512, G4Mask::BlockBidirectional),
+    ] {
+        let q: Vec<f32> = (0..t * hq * d).map(|_| bf(rng.normal() * 0.25)).collect();
+        let k: Vec<f32> = (0..t * hk * d).map(|_| bf(rng.normal() * 0.25)).collect();
+        let v: Vec<f32> = (0..t * hk * d).map(|_| bf(rng.normal())).collect();
+        let (qd, kd, vd) = (up_bf(&q, &[t, hq * d]), up_bf(&k, &[t, hk * d]), up_bf(&v, &[t, hk * d]));
+        let m = match mask {
+            G4Mask::Sliding(w) => Mask::Sliding(w),
+            G4Mask::BlockBidirectional => Mask::BlockBidirectional,
+            G4Mask::Causal => Mask::Causal,
+        };
+        let want = cr::attention(&q, &k, &v, t, hq, hk, d, 1.0, &lay, m);
+        let exact = exact_attention(&q, &k, &v, t, hq, hk, d, &lay, m);
+        let g = hq / hk;
+        let base = G4Attn1Tiles::for_head_dim(d, g);
+        let mut variants = vec![base, G4Attn1Tiles { bm: 16usize.div_ceil(g), ..base }];
+        if d >= 512 {
+            variants.push(G4Attn1Tiles { d_split: 1, ..base });
+        }
+        let mut first: Option<Vec<f32>> = None;
+        for tiles in variants {
+            let got = host_bf(&run_attn1(&b, &qd, &kd, &vd, hq, hk, d, mask, tiles, 3));
+            let name = format!("g4_attn1 hq={hq} hk={hk} d={d} {mask:?} {tiles:?}");
+            let (_, f) = compare(&name, &got, &want);
+            assert!(f < 0.01, "{name}");
+            let tight = violations(&name, &got, &want, d, 2f32.powi(-12));
+            assert!(tight as f64 <= 1e-4 * got.len() as f64, "{name}: {tight} outputs over the tight bound");
+            assert_eq!(violations(&name, &got, &want, d, 2f32.powi(-6)), 0, "{name}");
+            assert_eq!(violations(&format!("{name} vs f64"), &got, &exact, d, 2f32.powi(-6)), 0, "{name} vs f64");
+            match &first {
+                None => first = Some(got),
+                Some(f) => {
+                    let same = f.iter().zip(&got).filter(|(a, b)| a.to_bits() == b.to_bits()).count();
+                    println!("{name}: {same} of {} outputs bit-equal to the first tile shape", got.len());
+                }
+            }
+        }
+    }
+}
+
+/// The fast attention (G2, `AttnKernel::Fast`: online softmax per `bn` keys, bf16 P) against the exact f64 softmax
+/// over the mask's definition, for every mask and both head geometries, and alone vs packed (bit-identical).
+#[test]
+fn attention_fast_matches_exact_softmax_and_is_batch_invariant() {
+    let mut rng = Rng(47);
+    let b = tree();
+    let t = b.num_tokens();
+    let lay = Layout::new(&b);
+    let mut alone = DecisionBatch::default();
+    alone.push_request(&[5; 9], &[(&[6; 33], 2)]).unwrap();
+    let off = 150 + 7 + 40 + 1;
+    for &(hq, hk, d, mask) in &[
+        (16usize, 8usize, 256usize, G4Mask::Sliding(32)),
+        (16, 8, 256, G4Mask::Sliding(1)),
+        (16, 8, 256, G4Mask::Sliding(150)),
+        (16, 8, 256, G4Mask::Sliding(1024)),
+        (16, 2, 512, G4Mask::BlockBidirectional),
+        (16, 2, 512, G4Mask::Causal),
+        (4, 2, 256, G4Mask::Sliding(24)),
+        (4, 1, 512, G4Mask::BlockBidirectional),
+    ] {
+        let q: Vec<f32> = (0..t * hq * d).map(|_| bf(rng.normal() * 0.25)).collect();
+        let k: Vec<f32> = (0..t * hk * d).map(|_| bf(rng.normal() * 0.25)).collect();
+        let v: Vec<f32> = (0..t * hk * d).map(|_| bf(rng.normal())).collect();
+        let (qd, kd, vd) = (up_bf(&q, &[t, hq * d]), up_bf(&k, &[t, hk * d]), up_bf(&v, &[t, hk * d]));
+        let m = match mask {
+            G4Mask::Sliding(w) => Mask::Sliding(w),
+            G4Mask::BlockBidirectional => Mask::BlockBidirectional,
+            G4Mask::Causal => Mask::Causal,
+        };
+        let exact = exact_attention(&q, &k, &v, t, hq, hk, d, &lay, m);
+        let tiles = G4Attn1Tiles::for_head_dim(d, hq / hk);
+        for bn in [32usize, 64] {
+            let got = host_bf(&run_attn1_fast(&b, &qd, &kd, &vd, hq, hk, d, mask, tiles, bn));
+            let name = format!("g4_attn1 fast bn={bn} hq={hq} hk={hk} d={d} {mask:?}");
+            assert_eq!(violations(&format!("{name} vs f64"), &got, &exact, d, 2f32.powi(-6)), 0, "{name} vs f64");
+            // The request alone (its rows of q, k, v only).
+            let n = alone.num_tokens();
+            let sl = |x: &Vec<f32>, c: usize| x[off * c..(off + n) * c].to_vec();
+            let (q1, k1, v1) = (up_bf(&sl(&q, hq * d), &[n, hq * d]), up_bf(&sl(&k, hk * d), &[n, hk * d]),
+                                up_bf(&sl(&v, hk * d), &[n, hk * d]));
+            let one = host_bf(&run_attn1_fast(&alone, &q1, &k1, &v1, hq, hk, d, mask, tiles, bn));
+            assert_eq!(got[off * hq * d..(off + n) * hq * d], one[..], "{name}: packed != alone");
+        }
+    }
+}
+
+#[test]
+fn attention1_branch_alone_is_bit_identical() {
+    let mut rng = Rng(37);
+    let full = tree();
+    let mut alone = DecisionBatch::default();
+    alone.push_request(&[5; 9], &[(&[6; 33], 2)]).unwrap();
+    let off = 150 + 7 + 40 + 1;
+    for &(hq, hk, d, mask) in &[(16usize, 8usize, 256usize, G4Mask::Sliding(16)), (16, 8, 256, G4Mask::Sliding(1024)),
+                                (16, 2, 512, G4Mask::BlockBidirectional)] {
+        let t = full.num_tokens();
+        let q: Vec<f32> = (0..t * hq * d).map(|_| bf(rng.normal() * 0.25)).collect();
+        let k: Vec<f32> = (0..t * hk * d).map(|_| bf(rng.normal() * 0.25)).collect();
+        let v: Vec<f32> = (0..t * hk * d).map(|_| bf(rng.normal())).collect();
+        let tiles = G4Attn1Tiles::for_head_dim(d, hq / hk);
+        let run = |b: &DecisionBatch, r0: usize, extra: usize| -> Vec<f32> {
+            let n = b.num_tokens();
+            let sl = |x: &Vec<f32>, c: usize| x[r0 * c..(r0 + n) * c].to_vec();
+            let (qd, kd, vd) = (up_bf(&sl(&q, hq * d), &[n, hq * d]), up_bf(&sl(&k, hk * d), &[n, hk * d]),
+                                up_bf(&sl(&v, hk * d), &[n, hk * d]));
+            host_bf(&run_attn1(b, &qd, &kd, &vd, hq, hk, d, mask, tiles, extra))
+        };
+        let packed = run(&full, 0, 0);
+        let one = run(&alone, off, 5);
+        let n = alone.num_tokens();
+        assert_eq!(packed[off * hq * d..(off + n) * hq * d], one[..], "{mask:?}: packed != alone");
+        println!("g4_attn1 {mask:?}: the request alone equals its rows packed, bit for bit");
+    }
+}
+
+/// Timing of the attention kernels on bench_g4-like packed batches and long prefixes (`--ignored`, idle GPU):
+/// `scripts/gpu.sh cargo test --release --test gemma4_kernels bench_attention -- --ignored --nocapture`.
+/// `SYSONE_BENCH_ATTN=16k,32k,...` picks the shapes (`Nk`: one request of an N·1024 − 192-token state and 3
+/// 64-token questions); `SYSONE_BENCH_ATTN_ONLY=rows,d_split,warps` one tile shape.
+#[test]
+#[ignore]
+fn bench_attention() {
+    let s = stream();
+    let mut rng = Rng(41);
+    let which = std::env::var("SYSONE_BENCH_ATTN").unwrap_or_else(|_| "16k".into());
+    for shape in which.split(',') {
+        let mut b = DecisionBatch::default();
+        if shape == "16k" {
+            // 26 requests of a 560-token state and 3 short questions (about bench_g4's 15,796-token mix).
+            for _ in 0..26 {
+                b.push_request(&[1; 560], &[(&[2; 15], 2), (&[3; 25], 2), (&[4; 20], 2)]).unwrap();
+            }
+        } else {
+            let n: usize = shape.trim_end_matches('k').parse::<usize>().unwrap() * 1024;
+            b.push_request(&vec![1; n - 192], &[(&[2; 64], 2), (&[3; 64], 2), (&[4; 64], 2)]).unwrap();
+        }
+        let t = b.num_tokens();
+        for &(hq, hk, d, mask, layers) in &[(16usize, 8usize, 256usize, G4Mask::Sliding(1024), 25usize),
+                                            (16, 2, 512, G4Mask::BlockBidirectional, 5)] {
+            let q: Vec<f32> = (0..t * hq * d).map(|_| bf(rng.normal() * 0.25)).collect();
+            let k: Vec<f32> = (0..t * hk * d).map(|_| bf(rng.normal() * 0.25)).collect();
+            let v: Vec<f32> = (0..t * hk * d).map(|_| bf(rng.normal())).collect();
+            let (qd, kd, vd) = (up_bf(&q, &[t, hq * d]), up_bf(&k, &[t, hk * d]), up_bf(&v, &[t, hk * d]));
+            let g = hq / hk;
+            let iters = if t > 40000 { 1 } else { 5 };
+            let time = |f: &dyn Fn()| -> f64 {
+                f();
+                s.synchronize().unwrap();
+                let t0 = std::time::Instant::now();
+                for _ in 0..iters {
+                    f();
+                }
+                s.synchronize().unwrap();
+                t0.elapsed().as_secs_f64() * 1e3 / iters as f64
+            };
+            let mut two: Vec<G4AttnTiles> = vec![G4AttnTiles::for_head_dim(d, g)];
+            if std::env::var("SYSONE_BENCH_ATTN_FULL_ONLY").is_ok() && d < 512 {
+                continue;
+            }
+            if let Ok(list) = std::env::var("SYSONE_BENCH_ATTN_TWOPASS_LIST") {
+                // `rows,bn,d_split,warps;...`
+                two = list.split(';').map(|c| {
+                    let f: Vec<usize> = c.split(',').map(|x| x.parse().unwrap()).collect();
+                    G4AttnTiles { bm: f[0] / g, bn: f[1], latency: 2, p_split: 1, d_split: f[2], warps: f[3] }
+                }).collect();
+            } else if std::env::var("SYSONE_BENCH_ATTN_TWOPASS").is_ok() {
+                two.clear();
+                for rows in [32usize, 64] {
+                    for bn in [16usize, 32, 64] {
+                        for ds in [1usize, 2] {
+                            for w in [4usize, 8] {
+                                if d / ds < 128 || (d < 512 && ds > 1 && rows > 32) {
+                                    continue;
+                                }
+                                two.push(G4AttnTiles { bm: rows / g, bn, latency: 2, p_split: 1, d_split: ds, warps: w });
+                            }
+                        }
+                    }
+                }
+            }
+            for tiles in two.into_iter().filter(|_| t <= 40000 || std::env::var("SYSONE_BENCH_ATTN_OLD").is_ok()) {
+                let mut plan = G4AttnPlan::new(&b.segments, tiles.bm, mask);
+                let items = plan.num_items();
+                plan.pad_to(items);
+                let work = up(plan.work.clone(), &[plan.work.len()]);
+                let o = zeros::<bf16>(&[t, hq * d]);
+                let ms = time(&|| {
+                    let args = G4AttnArgs { out: o.device_pointer(), q: qd.device_pointer(), k: kd.device_pointer(),
+                                            v: vd.device_pointer(), work: work.device_pointer(), num_items: items,
+                                            heads: hq, kv_heads: hk, head_dim: d, scale: 1.0, causal: mask.causal(),
+                                            window: mask.window() };
+                    unsafe { gk::g4_attn(args, tiles).unwrap().sync_on(&s).unwrap() };
+                });
+                println!("{shape} T={t} {mask:?} d={d}: two-pass {tiles:?}: {ms:.2} ms/layer, {:.1} ms for {layers} layers",
+                         ms * layers as f64);
+            }
+            if std::env::var("SYSONE_BENCH_ATTN_TWOPASS").is_ok() {
+                continue;
+            }
+            let mut cands = vec![];
+            let rows_set: Vec<usize> = std::env::var("SYSONE_BENCH_ATTN_ROWS").ok()
+                .map(|v| v.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or(vec![32, 64, 128]);
+            for &rows in &rows_set {
+                for ds in [1usize, 2, 4] {
+                    for w in [4usize, 8] {
+                        if d / ds < 128 || (d < 512 && ds > 2) {
+                            continue;
+                        }
+                        cands.push(G4Attn1Tiles { bm: rows / g, latency: 2, d_split: ds, warps: w });
+                    }
+                }
+            }
+            if let Ok(only) = std::env::var("SYSONE_BENCH_ATTN_ONLY") {
+                // `rows,d_split,warps;...`
+                cands = only.split(';').map(|c| {
+                    let f: Vec<usize> = c.split(',').map(|x| x.parse().unwrap()).collect();
+                    G4Attn1Tiles { bm: f[0] / g, d_split: f[1], warps: f[2], latency: 2 }
+                }).collect();
+            }
+            let fast_bn: usize = std::env::var("SYSONE_BENCH_ATTN_BN").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+            for tiles in cands {
+                let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    time(&|| {
+                        if fast_bn > 0 {
+                            run_attn1_fast(&b, &qd, &kd, &vd, hq, hk, d, mask, tiles, fast_bn);
+                        } else {
+                            run_attn1(&b, &qd, &kd, &vd, hq, hk, d, mask, tiles, 0);
+                        }
+                    })
+                }));
+                match ok {
+                    Ok(ms) => println!("{shape} T={t} {mask:?} d={d}: single-pass rows {} {tiles:?}: {ms:.2} ms/layer, \
+                                        {:.1} ms for {layers} layers", tiles.bm * g, ms * layers as f64),
+                    Err(_) => println!("{shape} {mask:?} d={d}: {tiles:?} failed"),
+                }
+            }
+        }
     }
 }
 

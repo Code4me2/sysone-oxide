@@ -434,10 +434,21 @@ impl Layout {
 #[allow(clippy::too_many_arguments)]
 pub fn attention(q: &[f32], k: &[f32], v: &[f32], t: usize, hq: usize, hk: usize, d: usize, scale: f32, lay: &Layout,
                  mask: Mask) -> Vec<f32> {
+    let rows: Vec<usize> = (0..t).collect();
+    attention_rows(q, &rows, k, v, t, hq, hk, d, scale, lay, mask)
+}
+
+/// [`attention`] for the query rows `rows` only (G2, long inputs): `q` holds those rows (`[rows.len(), hq·d]`), `k`
+/// and `v` every row; output `[rows.len(), hq·d]`.
+#[allow(clippy::too_many_arguments)]
+pub fn attention_rows(q: &[f32], rows: &[usize], k: &[f32], v: &[f32], t: usize, hq: usize, hk: usize, d: usize,
+                      scale: f32, lay: &Layout, mask: Mask) -> Vec<f32> {
     const L2E: f32 = std::f32::consts::LOG2_E;
     let g = hq / hk;
-    let mut out = vec![0f32; t * hq * d];
-    out.par_chunks_mut(hq * d).enumerate().for_each(|(r, o)| {
+    assert_eq!(q.len(), rows.len() * hq * d, "attention_rows: q for {} rows", rows.len());
+    let mut out = vec![0f32; rows.len() * hq * d];
+    out.par_chunks_mut(hq * d).enumerate().for_each(|(qi, o)| {
+        let r = rows[qi];
         let mut keys: Vec<usize> = (0..t).filter(|&kr| lay.visible(r, kr, mask)).collect();
         keys.sort_by_key(|&kr| lay.pos[kr]);
         // FlashAttention (no mask) only while the sliding prefix forward's kv_length < W (`_ignore_causal_mask_sdpa`)
@@ -454,7 +465,7 @@ pub fn attention(q: &[f32], k: &[f32], v: &[f32], t: usize, hq: usize, hk: usize
         let sl = scale * L2E;
         for h in 0..hq {
             let kh = h / g;
-            let qv = &q[r * hq * d + h * d..r * hq * d + (h + 1) * d];
+            let qv = &q[qi * hq * d + h * d..qi * hq * d + (h + 1) * d];
             let sc: Vec<f32> = keys
                 .iter()
                 .map(|&kr| {
@@ -584,6 +595,49 @@ impl<'a> Stages<'a> {
         let o = matmul(&a, t, &self.lin(i, "self_attn.o_proj")?, true);
         let on = rms_norm(&o, h, Some(&self.vecw(i, "post_attention_layernorm.weight")?), eps);
         Ok(x.iter().zip(&on).map(|(a, b)| bf(a + b)).collect())
+    }
+
+    /// [`Self::attn`] for the rows `rows` only (G2, long inputs): `x` is every row's input `[T, H]`, the output the
+    /// attention block's result for `rows` (`[rows.len(), H]`). Keys and values are computed for every row.
+    pub fn attn_rows(&self, i: usize, x: &[f32], rows: &[usize]) -> Result<Vec<f32>> {
+        let (cfg, t, h, eps) = (self.cfg, self.t, self.h(), self.eps());
+        let tc = &cfg.text_config;
+        let g = cfg.layer_geom(i);
+        let ty = tc.layer_types[i];
+        let lay = &self.lay;
+        let n = rows.len();
+        let hn = rms_norm(x, h, Some(&self.vecw(i, "input_layernorm.weight")?), eps);
+        let hn_rows: Vec<f32> = rows.iter().flat_map(|&r| hn[r * h..(r + 1) * h].to_vec()).collect();
+        let q = matmul(&hn_rows, n, &self.lin(i, "self_attn.q_proj")?, true);
+        let kr = matmul(&hn, t, &self.lin(i, "self_attn.k_proj")?, true);
+        let vr = if g.k_eq_v { kr.clone() } else { matmul(&hn, t, &self.lin(i, "self_attn.v_proj")?, true) };
+        let inv = cfg.inv_freq(ty);
+        let qn = self.vecw(i, "self_attn.q_norm.weight")?;
+        let kn = self.vecw(i, "self_attn.k_norm.weight")?;
+        let (qc, kc) = (g.q_cols(), g.kv_cols());
+        let mut qq = vec![0f32; n * qc];
+        let mut kk = vec![0f32; t * kc];
+        let mut vv = vec![0f32; t * kc];
+        qq.par_chunks_mut(qc).enumerate().for_each(|(j, o)| {
+            o.copy_from_slice(&head_norm_rope(&q[j * qc..(j + 1) * qc], g.heads, g.head_dim, Some(&qn),
+                                              Some((&inv, lay.pos[rows[j]])), eps))
+        });
+        kk.par_chunks_mut(kc).enumerate().for_each(|(r, o)| {
+            o.copy_from_slice(&head_norm_rope(&kr[r * kc..(r + 1) * kc], g.kv_heads, g.head_dim, Some(&kn),
+                                              Some((&inv, lay.pos[r])), eps))
+        });
+        vv.par_chunks_mut(kc).enumerate().for_each(|(r, o)| {
+            o.copy_from_slice(&head_norm_rope(&vr[r * kc..(r + 1) * kc], g.kv_heads, g.head_dim, None, None, eps))
+        });
+        let mask = match ty {
+            G4LayerType::SlidingAttention => Mask::Sliding(tc.sliding_window),
+            G4LayerType::FullAttention if cfg.block_bidirectional() => Mask::BlockBidirectional,
+            G4LayerType::FullAttention => Mask::Causal,
+        };
+        let a = attention_rows(&qq, rows, &kk, &vv, t, g.heads, g.kv_heads, g.head_dim, 1.0, lay, mask);
+        let o = matmul(&a, n, &self.lin(i, "self_attn.o_proj")?, true);
+        let on = rms_norm(&o, h, Some(&self.vecw(i, "post_attention_layernorm.weight")?), eps);
+        Ok(hn_rows.iter().enumerate().map(|(j, _)| bf(x[rows[j / h] * h + j % h] + on[j])).collect())
     }
 
     /// The dense MLP's gate/up output `[T, 2I]` (gate columns first): NVFP4 QDQ of `pre_feedforward_layernorm(h)`.

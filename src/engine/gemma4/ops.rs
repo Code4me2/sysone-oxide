@@ -8,6 +8,16 @@ use crate::engine::graph::{TensorRef, ValueId, WeightRef};
 pub enum G4Op {
     /// The scaled word embedding `out [T, H] = bf16(embed[token_ids] · scale)`.
     EmbedScale { scale: f32, out: ValueId },
+    /// [`AddNorm`](Self::AddNorm), then from the new residual `h` the [`RmsNormNvfp4`](Self::RmsNormNvfp4) of
+    /// `norm_ff` under `w_mlp`'s input scale (`q`, `s`), the [`RouterNorm`](Self::RouterNorm) (`rn`) and the
+    /// [`RmsNorm`](Self::RmsNorm) of `norm_ff2` (`xe`), in one kernel (G2; bit-identical to the four).
+    PostAttn { layer: usize, residual: ValueId, x: ValueId, w: WeightRef, norm_ff: WeightRef, w_mlp: WeightRef,
+               root: f32, norm_ff2: WeightRef, q: ValueId, s: ValueId, rn: ValueId, xe: ValueId,
+               residual_out: ValueId },
+    /// [`FfnOut`](Self::FfnOut) followed by the next layer's input [`RmsNorm`](Self::RmsNorm) of the new residual
+    /// with `w_next` into `hn` (G2; bit-identical to the two).
+    FfnOutNorm { layer: usize, residual: ValueId, mlp: ValueId, moe: ValueId, layer_scalar: f32, w_next: WeightRef,
+                 hn: ValueId, residual_out: ValueId },
     /// `out = bf16(x · scale)`.
     ScaleRows { x: ValueId, scale: f32, out: ValueId },
     /// `out = rms_norm(x) · w` (`Gemma4RMSNorm`, `x · w`, not `1 + w`).
@@ -49,6 +59,8 @@ impl G4Op {
             EmbedScale { out, .. } | ScaleRows { out, .. } | RmsNorm { out, .. } | HeadNormRope { out, .. } | Attn { out, .. }
             | RouterNorm { out, .. } | Moe { out, .. } | GatherAnswers { out, .. } | Softcap { out, .. } => vec![*out],
             AddNorm { residual_out, .. } | FfnOut { residual_out, .. } => vec![*residual_out],
+            PostAttn { residual_out, q, s, rn, xe, .. } => vec![*residual_out, *q, *s, *rn, *xe],
+            FfnOutNorm { residual_out, hn, .. } => vec![*residual_out, *hn],
             RmsNormNvfp4 { q, s, .. } | GeluMulNvfp4 { q, s, .. } => vec![*q, *s],
             RouterTopK { idx, w, .. } => vec![*idx, *w],
         }
@@ -59,7 +71,8 @@ impl G4Op {
         match self {
             ScaleRows { x, .. } | RmsNormNvfp4 { x, .. } | RouterNorm { x, .. } | Softcap { x, .. } => vec![*x],
             RmsNorm { x, .. } | HeadNormRope { x, .. } => vec![x.value()],
-            AddNorm { residual, x, .. } => vec![*residual, *x],
+            AddNorm { residual, x, .. } | PostAttn { residual, x, .. } => vec![*residual, *x],
+            FfnOutNorm { residual, mlp, moe, .. } => vec![*residual, *mlp, *moe],
             GeluMulNvfp4 { gu, .. } => vec![*gu],
             Attn { q, k, v, .. } => vec![*q, *k, *v],
             RouterTopK { logits, .. } => vec![*logits],
@@ -72,7 +85,8 @@ impl G4Op {
 
     pub fn in_place(&self) -> Option<(ValueId, ValueId)> {
         match self {
-            G4Op::AddNorm { residual, residual_out, .. } | G4Op::FfnOut { residual, residual_out, .. } => {
+            G4Op::AddNorm { residual, residual_out, .. } | G4Op::FfnOut { residual, residual_out, .. }
+            | G4Op::PostAttn { residual, residual_out, .. } | G4Op::FfnOutNorm { residual, residual_out, .. } => {
                 Some((*residual, *residual_out))
             }
             _ => None,
@@ -94,6 +108,8 @@ impl G4Op {
             RouterTopK { .. } => "g4_router_topk",
             Moe { .. } => "g4_moe",
             FfnOut { .. } => "g4_ffn_out",
+            PostAttn { .. } => "g4_post_attn",
+            FfnOutNorm { .. } => "g4_ffn_out_norm",
             GatherAnswers { .. } => "g4_gather_answers",
             Softcap { .. } => "g4_softcap",
         }
@@ -104,7 +120,8 @@ impl G4Op {
         match self {
             EmbedScale { .. } => "embedding".into(),
             ScaleRows { .. } => "pointwise.scale".into(),
-            RmsNorm { .. } | AddNorm { .. } | FfnOut { .. } => "norm.g4".into(),
+            RmsNorm { .. } | AddNorm { .. } | FfnOut { .. } | FfnOutNorm { .. } => "norm.g4".into(),
+            PostAttn { .. } => "norm.g4_post_attn".into(),
             RmsNormNvfp4 { .. } | GeluMulNvfp4 { .. } => format!("nvfp4.{}", self.name()),
             HeadNormRope { .. } => "attn.head_norm_rope".into(),
             Attn { .. } => "attn.g4_attn".into(),

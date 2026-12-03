@@ -16,6 +16,42 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::path::Path;
 
+/// Longest branch (state + one question) of the long-context profile: groundhog-1's training length per complete
+/// question branch (model card).
+pub const G4_LONG_BRANCH_TOKENS: usize = 131_072;
+/// Longest request of the long-context profile: twice the branch limit, as qev's defaults (32,768 / 65,536), so a
+/// maximal branch can carry more questions; the engine's largest bucket is then 262,144 tokens (docs/G2.md: memory
+/// and step time at that bucket, and why not more).
+pub const G4_LONG_REQUEST_TOKENS: usize = 262_144;
+/// Whether the default profile is the long-context one. **Off** until the long-context reference gates
+/// (`[groundhog_long]`, workstream L1) pass; the evaluation step turns it on. Until then `SYSONE_G4_PROFILE=long`
+/// selects it explicitly (benchmarks, and the evaluation against those gates).
+pub const G4_LONG_CONTEXT_DEFAULT: bool = false;
+
+/// The engine buckets of the long-context profile up to `max` tokens: powers of two to 32,768, then 1.5× steps
+/// (49,152, 65,536, 98,304, 131,072, 196,608, 262,144): one long request is never split, and above 32k a
+/// power-of-two ladder would pad a 132k-token request to 262,144 rows of projections and norms (docs/G2.md).
+pub fn long_buckets_up_to(max: usize) -> Vec<usize> {
+    let mut b = vec![256usize];
+    while *b.last().unwrap() < max {
+        let t = *b.last().unwrap();
+        let next = if t >= 32768 && t.is_power_of_two() { t + t / 2 } else if t.is_power_of_two() { 2 * t } else { t / 3 * 4 };
+        b.push(next);
+    }
+    b
+}
+
+/// The long-context profile is selected: [`G4_LONG_CONTEXT_DEFAULT`], or `$SYSONE_G4_PROFILE` = `long` (`default`
+/// forces qev's limits).
+pub fn long_context() -> Result<bool> {
+    match std::env::var("SYSONE_G4_PROFILE").as_deref() {
+        Err(_) | Ok("") => Ok(G4_LONG_CONTEXT_DEFAULT),
+        Ok("long") => Ok(true),
+        Ok("default") => Ok(false),
+        Ok(other) => bail!("SYSONE_G4_PROFILE={other:?}: expected long or default"),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum G4LayerType {
@@ -278,9 +314,22 @@ impl Gemma4Config {
 
     /// The checkpoint profile: G0 serves the NVFP4 (W4A4 on the dense MLP and the experts) checkpoint only. The
     /// limits are qev's defaults: the checkpoint documents no token limit (its card reports only 93–624-token
-    /// branches as exercised; docs/GROUNDHOG.md "Not in v1").
+    /// branches as exercised; docs/GROUNDHOG.md "Not in v1"). With the long-context profile ([`long_context`]) they
+    /// are [`G4_LONG_BRANCH_TOKENS`] and [`G4_LONG_REQUEST_TOKENS`] (docs/G2.md).
     pub fn profile(&self) -> Result<CheckpointProfile> {
+        self.profile_with(long_context()?)
+    }
+
+    /// [`Self::profile`] with the long-context limits on or off.
+    pub fn profile_with(&self, long: bool) -> Result<CheckpointProfile> {
         match self.quantization_config.as_ref().map(|q| q.format.as_str()) {
+            Some("nvfp4-pack-quantized") if long => Ok(CheckpointProfile {
+                weights: WeightFormat::Nvfp4,
+                max_branch_tokens: G4_LONG_BRANCH_TOKENS,
+                max_request_tokens: G4_LONG_REQUEST_TOKENS,
+                limits_source: "gemma4 long-context profile (131,072 tokens per branch, as groundhog-1 was trained; \
+                                docs/G2.md)",
+            }),
             Some("nvfp4-pack-quantized") => Ok(CheckpointProfile {
                 weights: WeightFormat::Nvfp4,
                 max_branch_tokens: QEV_MAX_BRANCH_TOKENS,
@@ -447,6 +496,20 @@ pub(crate) mod tests {
         assert_eq!(inv.iter().filter(|&&x| x != 0.0).count(), 64);
         assert_eq!(c.inv_freq(G4LayerType::SlidingAttention).len(), 128);
         assert_eq!(c.profile().unwrap().weights, WeightFormat::Nvfp4);
+    }
+
+    /// qev's limits by default; the long-context profile (131,072 per branch, 262,144 per request) only when selected.
+    /// The default stays off until the long-context gates (L1) pass (docs/G2.md); flipping it is the evaluation's step.
+    #[test]
+    fn long_context_profile_is_opt_in() {
+        let c: Gemma4Config = serde_json::from_value(groundhog_json()).unwrap();
+        let d = c.profile_with(false).unwrap();
+        assert_eq!((d.max_branch_tokens, d.max_request_tokens), (32768, 65536));
+        let l = c.profile_with(true).unwrap();
+        assert_eq!((l.max_branch_tokens, l.max_request_tokens), (131_072, 262_144));
+        assert!(!G4_LONG_CONTEXT_DEFAULT, "the long-context profile is the default only after L1's gates pass");
+        assert_eq!(long_buckets_up_to(262_144)[7..], [32768, 49152, 65536, 98304, 131072, 196608, 262144]);
+        assert_eq!(long_buckets_up_to(65536).last(), Some(&65536));
     }
 
     /// Bit patterns of torch 2.13's (CPU, fp32) `inv_freq` for both layer kinds (`compute_default_rope_parameters`,

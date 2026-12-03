@@ -120,6 +120,18 @@ pub mod moe_kernels {
         p.store(t, [pid.0]);
     }
 
+    /// The header of one token chunk of the MoE (G2, long buckets): `out[0] = clamp(header[0] - c0, 0, c)`, the
+    /// real tokens among the chunk's `c` tokens starting at `c0`. One tile block.
+    #[cutile::entry(unchecked_accesses = true)]
+    pub unsafe fn g4_moe_chunk_header(out: &Tensor<i32, { [-1] }>, header: &Tensor<i32, { [-1] }>, c0: i32, c: i32) {
+        let hp: Partition<i32, { [1] }> = header.partition(const_shape![1]);
+        let n: i32 = scalar_i32(&hp, 0i32) - c0;
+        let n: i32 = min(max(n, 0i32), c);
+        let t: Tile<i32, { [1] }> = broadcast_scalar(n, const_shape![1]);
+        let mut p = unsafe { out.partition_full_mut(const_shape![1]) };
+        p.store(t, [0i32]);
+    }
+
     /// Per route `i < header[0] · k`: `rank[i] = atomic_add(counts[idx[i]], 1)` (the route's place among its
     /// expert's routes; any order). Grid `(ceil(len(idx) / CH))`.
     #[cutile::entry(unchecked_accesses = true)]
@@ -769,6 +781,13 @@ pub fn fill_i32<'a>(out: &'a Tensor<i32>, v: i32) -> Result<impl GraphNode + 'a>
     Ok(unsafe { moe_kernels::g4_fill_i32(out, v) }
         .generics(vec![ROUTE_CHUNK.to_string()])
         .grid((n.div_ceil(ROUTE_CHUNK).max(1) as u32, 1, 1)))
+}
+
+/// `out[0]` = the real tokens of the chunk `[c0, c0 + c)` ([`moe_kernels::g4_moe_chunk_header`]).
+pub fn moe_chunk_header<'a>(out: &'a Tensor<i32>, header: &'a Tensor<i32>, c0: usize, c: usize)
+    -> Result<impl GraphNode + 'a> {
+    ensure!(out.shape()[0] >= 1 && c0 < i32::MAX as usize && c < i32::MAX as usize, "chunk header [{c0}, +{c})");
+    Ok(unsafe { moe_kernels::g4_moe_chunk_header(out, header, c0 as i32, c as i32) }.grid((1, 1, 1)))
 }
 
 /// `counts` must hold `E` zeroed counters (every `idx` value of a real route is `< E`; not checked on the device).

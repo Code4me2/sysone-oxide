@@ -31,7 +31,7 @@ use crate::engine::gemma4::weights::Gemma4Weights;
 use crate::engine::graph::tensor::{DevTensor, GraphDType};
 use crate::engine::graph::{Bucket, GraphOp, Kernels, LayerWeight, Launch, TensorRef, WeightRef};
 use crate::engine::weights::Linear;
-use crate::kernels::gemma4::{self as gk, G4_WORK_FIELDS, G4AttnArgs, G4AttnPlan, G4AttnTiles, G4Mask};
+use crate::kernels::gemma4::{self as gk, G4_WORK_FIELDS, G4Attn1Tiles, G4AttnArgs, G4AttnPlan, G4AttnTiles, G4Mask};
 use crate::kernels::nvfp4::{self, GemmKernel, GemmTiles, RawAlpha};
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use cuda_async::device_buffer::DevicePointer;
@@ -95,9 +95,72 @@ impl Work {
     }
 }
 
+/// How one work list is launched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AttnList {
+    /// Every item, two-pass kernel ([`AttnKernel::Reference`]).
+    TwoPass,
+    /// The items whose reference key block is `sb`, single-pass kernel with that block
+    /// ([`AttnKernel::ReferenceSinglePass`]).
+    Block(usize),
+    /// Every item, single-pass kernel with key block `bn` ([`AttnKernel::Fast`]).
+    Fast(usize),
+}
+
+/// The work lists of one layer kind.
+struct KindWork {
+    lists: Vec<(AttnList, Work)>,
+}
+
 struct BucketState {
-    sliding: Work,
-    full: Work,
+    sliding: KindWork,
+    full: KindWork,
+}
+
+/// Which attention kernel runs (`SYSONE_G4_ATTN`; docs/G2.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttnKernel {
+    /// The reference's SDPA numerics (G0): key blocks of 64 / 128 keys at the reference's key indices, the block
+    /// maximum before P, bf16 P. Two-pass kernel [`gk::attn_kernels::g4_attn`] over 32-key sub-blocks. The default in
+    /// both NVFP4 modes: retuned (G2) it is as fast as the fast kernel below on GB10, so neither mode trades the
+    /// reference's numerics for speed.
+    Reference,
+    /// The same numerics with the single-pass kernel [`gk::attn_kernels::g4_attn1`] (one launch per block size;
+    /// slower on GB10 with cuTile, kept for comparison).
+    ReferenceSinglePass,
+    /// G2's fast attention: one pass, online softmax per `bn` keys aligned to the key index (FlashAttention-2's
+    /// algorithm, bf16 P), [`gk::attn_kernels::g4_attn1`] for every item. Not the default: measured no faster than
+    /// the retuned reference kernel (docs/G2.md); kept for comparison and for later kernel work.
+    Fast(usize),
+}
+
+/// Default key block of [`AttnKernel::Fast`].
+pub const FAST_ATTN_BLOCK: usize = 16;
+
+impl AttnKernel {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Reference => "reference",
+            Self::ReferenceSinglePass => "reference_single_pass",
+            Self::Fast(_) => "fast",
+        }
+    }
+
+    /// `$SYSONE_G4_ATTN` (`reference`, `reference1` or `fast`; `$SYSONE_G4_ATTN_BN` sets the fast key block); default
+    /// `reference` in both NVFP4 modes.
+    pub fn from_env(_numerics: Nvfp4Numerics) -> Result<Self> {
+        let bn = match std::env::var("SYSONE_G4_ATTN_BN").as_deref() {
+            Err(_) | Ok("") => FAST_ATTN_BLOCK,
+            Ok(v) => v.parse().with_context(|| format!("SYSONE_G4_ATTN_BN={v:?}"))?,
+        };
+        ensure!(bn.is_power_of_two() && (16..=128).contains(&bn), "SYSONE_G4_ATTN_BN={bn}: 16, 32, 64 or 128");
+        match std::env::var("SYSONE_G4_ATTN").as_deref() {
+            Err(_) | Ok("") | Ok("reference") => Ok(Self::Reference),
+            Ok("reference1") => Ok(Self::ReferenceSinglePass),
+            Ok("fast") => Ok(Self::Fast(bn)),
+            Ok(other) => bail!("SYSONE_G4_ATTN={other:?}: expected reference, reference1 or fast"),
+        }
+    }
 }
 
 /// Device and pinned host buffers of the MoE, sized for `rows = max_tokens · K` routed rows.
@@ -238,10 +301,30 @@ const S_WGS_LO: usize = 5;
 const S_WGS_HI: usize = 6;
 const S_WGS_DN: usize = 7;
 
-/// Device state of the grouped MoE ([`gk::moe::run_moe`]): scratch for the largest bucket and every layer's
-/// per-expert scales.
+/// Tokens per MoE chunk (`SYSONE_G4_MOE_CHUNK`, default 32,768): a step of more tokens runs the grouped MoE over
+/// consecutive chunks of this many tokens (G2, long buckets), so the routed-row scratch is bounded by the chunk, not
+/// the bucket (at 131,072 tokens: 1.05M routed rows, 5.9 GB of bf16 expert outputs) and every grouped-row index
+/// stays far below 2^31. Bit-identical to one pass: every MoE row is computed from its own token alone (module docs
+/// of [`gk::moe`]).
+pub fn moe_chunk_tokens() -> Result<usize> {
+    match std::env::var("SYSONE_G4_MOE_CHUNK").as_deref() {
+        Err(_) | Ok("") => Ok(32768),
+        Ok(v) => {
+            let n: usize = v.parse().with_context(|| format!("SYSONE_G4_MOE_CHUNK={v:?}"))?;
+            ensure!(n >= 256 && n % 256 == 0, "SYSONE_G4_MOE_CHUNK={n}: a multiple of 256");
+            Ok(n)
+        }
+    }
+}
+
+/// Device state of the grouped MoE ([`gk::moe::run_moe`]): scratch for one chunk of the largest bucket
+/// ([`moe_chunk_tokens`]) and every layer's per-expert scales.
 struct GroupedMoe {
     shape: gk::moe::MoeShape,
+    /// Tokens per chunk; scratch holds `min(largest bucket, chunk)` tokens.
+    chunk: usize,
+    /// One header per chunk (`[16]` i32: the chunk's real tokens), for buckets larger than `chunk`.
+    chunk_hdr: Vec<DevTensor>,
     counts: DevTensor,
     rank: DevTensor,
     inv: DevTensor,
@@ -276,19 +359,29 @@ impl GroupedMoe {
         gk::moe::MoeShape::new(t.num_experts, t.top_k_experts, t.hidden_size, t.moe_intermediate_size)
     }
 
-    /// Device bytes of the scratch for `tokens` tokens and, with `bf16`, of the cached weights of `layers` layers.
-    fn bytes_for(sh: &gk::moe::MoeShape, tokens: usize, bf16: bool, layers: usize) -> usize {
+    /// Device bytes of the scratch for a largest bucket of `tokens` tokens (chunks of `chunk`) and, with `bf16`, of
+    /// the cached weights of `layers` layers.
+    fn bytes_for(sh: &gk::moe::MoeShape, tokens: usize, chunk: usize, bf16: bool, layers: usize) -> usize {
+        let hdr = if tokens > chunk { tokens.div_ceil(chunk) * 64 } else { 0 };
+        let tokens = tokens.min(chunk);
         let rows = sh.rows(tokens);
         let (h, i, e) = (sh.hidden, sh.inter, sh.experts);
         let cache = if bf16 { layers * e * 3 * h * i * 2 + tokens * h * 2 + rows * i * 2 } else { 0 };
         4 * (3 * e + 16 + rows / sh.bm + rows + 2 * tokens * sh.top_k) + tokens * (h / 2 + h / 16)
-            + rows * (h / 2 + h / 16 + 2 * 2 * i + i / 2 + i / 16 + 2 * h) + cache
+            + rows * (h / 2 + h / 16 + 2 * 2 * i + i / 2 + i / 16 + 2 * h) + cache + hdr
     }
 
     fn new(stream: &Arc<Stream>, cfg: &Gemma4Config, w: &Gemma4Weights, tokens: usize, bf16: bool) -> Result<Self> {
         let mut sh = Self::shape(cfg)?;
         let t = &cfg.text_config;
         let (e, h, i, k) = (t.num_experts, t.hidden_size, t.moe_intermediate_size, t.top_k_experts);
+        let chunk = moe_chunk_tokens()?;
+        let chunk_hdr = if tokens > chunk {
+            (0..tokens.div_ceil(chunk)).map(|_| DevTensor::zeros(stream, GraphDType::I32, &[16])).collect::<Result<_>>()?
+        } else {
+            Vec::new()
+        };
+        let tokens = tokens.min(chunk);
         let rows = sh.rows(tokens.max(1));
         let i32z = |n: usize| DevTensor::zeros(stream, GraphDType::I32, &[n]);
         let mut sv = Vec::with_capacity(w.layers.len() * MOE_SCALES * e);
@@ -341,6 +434,8 @@ impl GroupedMoe {
         let scales = DevTensor::alloc(stream.context(), GraphDType::F32, &[sv.len()])?;
         scales.copy_from_host(stream, &sv.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>())?;
         Ok(GroupedMoe {
+            chunk,
+            chunk_hdr,
             counts: i32z(e)?,
             rank: i32z(tokens.max(1) * k)?,
             inv: i32z(tokens.max(1) * k)?,
@@ -408,6 +503,7 @@ impl GroupedMoe {
             + self.bf16_weights.iter().map(|(a, b)| a.bytes() + b.bytes()).sum::<usize>()
             + self.tdq.as_ref().map_or(0, |t| t.bytes())
             + self.adq.as_ref().map_or(0, |t| t.bytes())
+            + self.chunk_hdr.iter().map(|t| t.bytes()).sum::<usize>()
     }
 
     fn scale(&self, layer: usize, which: usize) -> Result<DevTensor> {
@@ -437,8 +533,11 @@ pub struct G4Kernels {
     /// Stand-in for an unread weight / scale argument.
     dummy_bf16: DevTensor,
     buckets: HashMap<Bucket, BucketState>,
+    attn: AttnKernel,
     sliding_tiles: G4AttnTiles,
     full_tiles: G4AttnTiles,
+    sliding_tiles1: G4Attn1Tiles,
+    full_tiles1: G4Attn1Tiles,
     moe: Mutex<MoeScratch>,
     grouped: Option<GroupedMoe>,
     /// Real (unpadded) tokens of the staged batch: the rows the MoE routes.
@@ -487,8 +586,13 @@ impl G4Kernels {
             inv_freq_full: up_f32(cfg.inv_freq(G4LayerType::FullAttention))?,
             dummy_bf16: DevTensor::zeros(stream, GraphDType::BF16, &[16])?,
             buckets: HashMap::new(),
+            attn: AttnKernel::from_env(numerics)?,
             sliding_tiles: G4AttnTiles::for_head_dim(sg.head_dim, sg.heads / sg.kv_heads),
             full_tiles: G4AttnTiles::for_head_dim(fg.head_dim, fg.heads / fg.kv_heads),
+            sliding_tiles1: G4Attn1Tiles::for_head_dim(sg.head_dim, sg.heads / sg.kv_heads)
+                .with_env("SYSONE_G4_ATTN_TILES_SLIDING"),
+            full_tiles1: G4Attn1Tiles::for_head_dim(fg.head_dim, fg.heads / fg.kv_heads)
+                .with_env("SYSONE_G4_ATTN_TILES_FULL"),
             moe: Mutex::new(MoeScratch::new(stream, host_tokens * t.top_k_experts, t.hidden_size, t.moe_intermediate_size)?),
             grouped,
             real_tokens: AtomicUsize::new(0),
@@ -521,8 +625,8 @@ impl G4Kernels {
         };
         let moe = match path {
             MoePath::Host => MoeScratch::bytes_for(max_tokens * t.top_k_experts, t.hidden_size, t.moe_intermediate_size),
-            MoePath::Grouped => GroupedMoe::bytes_for(&GroupedMoe::shape(cfg)?, max_tokens, moe_bf16_cache(numerics)?,
-                                                      t.num_hidden_layers)
+            MoePath::Grouped => GroupedMoe::bytes_for(&GroupedMoe::shape(cfg)?, max_tokens, moe_chunk_tokens()?,
+                                                      moe_bf16_cache(numerics)?, t.num_hidden_layers)
                 + t.num_hidden_layers * MOE_SCALES * t.num_experts * 4,
         };
         Ok(moe + qdq)
@@ -542,10 +646,41 @@ impl G4Kernels {
         if self.buckets.contains_key(&b) {
             return Ok(());
         }
-        let ns = G4AttnPlan::max_items(b.tokens, b.segments, self.sliding_tiles.bm);
-        let nf = G4AttnPlan::max_items(b.tokens, b.segments, self.full_tiles.bm);
-        self.buckets.insert(b, BucketState { sliding: Work::new(stream, ns)?, full: Work::new(stream, nf)? });
+        let ns = G4AttnPlan::max_items(b.tokens, b.segments, self.attn_bm(true));
+        let nf = G4AttnPlan::max_items(b.tokens, b.segments, self.attn_bm(false));
+        let st = match self.attn {
+            AttnKernel::Reference => {
+                BucketState { sliding: KindWork { lists: vec![(AttnList::TwoPass, Work::new(stream, ns)?)] },
+                              full: KindWork { lists: vec![(AttnList::TwoPass, Work::new(stream, nf)?)] } }
+            }
+            AttnKernel::Fast(bn) => {
+                BucketState { sliding: KindWork { lists: vec![(AttnList::Fast(bn), Work::new(stream, ns)?)] },
+                              full: KindWork { lists: vec![(AttnList::Fast(bn), Work::new(stream, nf)?)] } }
+            }
+            AttnKernel::ReferenceSinglePass => {
+                // A sliding layer's prefix items run FlashAttention's 64-key blocks while the prefix is shorter than
+                // the window, every other item the memory-efficient kernel's 128 (`G4AttnPlan`); full layers only 128.
+                let sl = vec![(AttnList::Block(gk::SDPA_FLASH_BLOCK), Work::new(stream, ns)?),
+                              (AttnList::Block(gk::SDPA_EFFICIENT_BLOCK), Work::new(stream, ns)?)];
+                BucketState { sliding: KindWork { lists: sl },
+                              full: KindWork { lists: vec![(AttnList::Block(gk::SDPA_EFFICIENT_BLOCK), Work::new(stream, nf)?)] } }
+            }
+        };
+        self.buckets.insert(b, st);
         Ok(())
+    }
+
+    pub fn attn_kernel(&self) -> AttnKernel {
+        self.attn
+    }
+
+    fn attn_bm(&self, sliding: bool) -> usize {
+        match (self.attn, sliding) {
+            (AttnKernel::Reference, true) => self.sliding_tiles.bm,
+            (AttnKernel::Reference, false) => self.full_tiles.bm,
+            (_, true) => self.sliding_tiles1.bm,
+            (_, false) => self.full_tiles1.bm,
+        }
     }
 
     fn full_mask(&self) -> G4Mask {
@@ -561,11 +696,23 @@ impl G4Kernels {
         }
         let window = self.cfg.text_config.sliding_window;
         let full_mask = self.full_mask();
-        let (sbm, fbm) = (self.sliding_tiles.bm, self.full_tiles.bm);
+        let (sbm, fbm) = (self.attn_bm(true), self.attn_bm(false));
         let st = self.buckets.get_mut(&b).with_context(|| format!("bucket {b:?} not prepared"))?;
         stream.context().bind_to_thread()?;
-        st.sliding.upload(G4AttnPlan::new(&batch.segments, sbm, G4Mask::Sliding(window)), stream)?;
-        st.full.upload(G4AttnPlan::new(&batch.segments, fbm, full_mask), stream)?;
+        for (kw, plan) in [(&mut st.sliding, G4AttnPlan::new(&batch.segments, sbm, G4Mask::Sliding(window))),
+                           (&mut st.full, G4AttnPlan::new(&batch.segments, fbm, full_mask))] {
+            let n = plan.num_items();
+            let mut covered = 0;
+            for (kind, work) in kw.lists.iter_mut() {
+                let p = match kind {
+                    AttnList::Block(sb) => plan.with_block(*sb),
+                    AttnList::TwoPass | AttnList::Fast(_) => plan.clone(),
+                };
+                covered += p.num_items();
+                work.upload(p, stream)?;
+            }
+            ensure!(covered >= n, "attention items with a key block no work list takes ({covered} of {n})");
+        }
         self.real_tokens.store(batch.num_tokens(), Ordering::SeqCst);
         Ok(())
     }
@@ -634,10 +781,36 @@ impl G4Kernels {
     }
 
     /// The grouped MoE ([`gk::moe::run_moe`]) of `layer`: routes the real tokens (`header[0]`) without a host
-    /// synchronization.
+    /// synchronization; a step of more than `g.chunk` tokens runs it per chunk of `g.chunk` tokens (each chunk's
+    /// header computed on the device from the step's), bit-identical to one pass.
     #[allow(clippy::too_many_arguments)]
     fn moe_grouped(&self, g: &GroupedMoe, cx: &Launch, layer: usize, x: &DevTensor, idx: &DevTensor, w: &DevTensor,
                    out: &DevTensor) -> Result<()> {
+        let header = as_i32(&cx.meta.header, 8)?;
+        let t = x.rows();
+        if t <= g.chunk {
+            return self.moe_grouped_part(g, cx, layer, x, idx, w, out, &header);
+        }
+        let n = t.div_ceil(g.chunk);
+        ensure!(n <= g.chunk_hdr.len(), "{t} tokens need {n} MoE chunks of {}; the engine has {}", g.chunk,
+                g.chunk_hdr.len());
+        for (c, hdr) in g.chunk_hdr.iter().take(n).enumerate() {
+            let c0 = c * g.chunk;
+            let m = (t - c0).min(g.chunk);
+            unsafe {
+                let (ht, st) = (hdr.tile::<i32>()?, header.tile::<i32>()?);
+                gk::moe::moe_chunk_header(&ht, &st, c0, m)?.execute(cx.exec).map_err(launch_err("g4_moe_chunk_header"))?;
+            }
+            self.moe_grouped_part(g, cx, layer, &x.rows_view(c0, m)?, &idx.rows_view(c0, m)?, &w.rows_view(c0, m)?,
+                                  &out.rows_view(c0, m)?, hdr)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::moe_grouped`] over `x`'s rows, the real ones being the first `header[0]`.
+    #[allow(clippy::too_many_arguments)]
+    fn moe_grouped_part(&self, g: &GroupedMoe, cx: &Launch, layer: usize, x: &DevTensor, idx: &DevTensor,
+                        w: &DevTensor, out: &DevTensor, header: &DevTensor) -> Result<()> {
         let tc = &self.cfg.text_config;
         let (k, e) = (tc.top_k_experts, tc.num_experts);
         let mw = cx.weights.moe(layer)?;
@@ -660,7 +833,6 @@ impl G4Kernels {
         let ds = all(ds, e * h, i / 16, GraphDType::F8E4M3)?;
         ensure!(gp.buf().bytes() >= gp.offset() + gp.bytes() && dp.buf().bytes() >= dp.offset() + dp.bytes(),
                 "layer {layer}: expert buffers smaller than {e} experts");
-        let header = as_i32(&cx.meta.header, 8)?;
         let sc = |which| g.scale(layer, which);
         let (s_ig, s_id) = (sc(S_IGS_GU)?, sc(S_IGS_DN)?);
         let (s_lo, s_hi, s_dn) = match self.numerics() {
@@ -919,31 +1091,41 @@ impl Kernels for G4Kernels {
             G4Op::Attn { layer, q, k, v: vv, out } => {
                 let geo = self.cfg.layer_geom(layer);
                 let st = self.buckets.get(&cx.bucket).with_context(|| format!("bucket {:?} not prepared", cx.bucket))?;
-                let (work, tiles, mask) = if geo.sliding {
-                    (&st.sliding, self.sliding_tiles, G4Mask::Sliding(self.cfg.text_config.sliding_window))
+                let (kw, tiles, tiles1, mask) = if geo.sliding {
+                    (&st.sliding, self.sliding_tiles, self.sliding_tiles1,
+                     G4Mask::Sliding(self.cfg.text_config.sliding_window))
                 } else {
-                    (&st.full, self.full_tiles, self.full_mask())
+                    (&st.full, self.full_tiles, self.full_tiles1, self.full_mask())
                 };
                 let (qt, kt, vt, ot) = (v(q)?, v(k)?, v(vv)?, v(out)?);
                 for (n, x, c) in [("q", &qt, geo.q_cols()), ("k", &kt, geo.kv_cols()), ("v", &vt, geo.kv_cols()),
                                   ("out", &ot, geo.q_cols())] {
                     ensure!(x.is_contiguous() && x.cols() == c, "g4_attn {n}: {x:?}");
                 }
-                let args = G4AttnArgs {
-                    out: dptr(&ot),
-                    q: dptr(&qt),
-                    k: dptr(&kt),
-                    v: dptr(&vt),
-                    work: dptr(&work.dev),
-                    num_items: work.items,
-                    heads: geo.heads,
-                    kv_heads: geo.kv_heads,
-                    head_dim: geo.head_dim,
-                    scale: 1.0,
-                    causal: mask.causal(),
-                    window: mask.window(),
-                };
-                unsafe { gk::g4_attn(args, tiles)?.execute(cx.exec) }.map_err(launch_err("g4_attn"))?;
+                for (kind, work) in &kw.lists {
+                    let args = G4AttnArgs {
+                        out: dptr(&ot),
+                        q: dptr(&qt),
+                        k: dptr(&kt),
+                        v: dptr(&vt),
+                        work: dptr(&work.dev),
+                        num_items: work.items,
+                        heads: geo.heads,
+                        kv_heads: geo.kv_heads,
+                        head_dim: geo.head_dim,
+                        scale: 1.0,
+                        causal: mask.causal(),
+                        window: mask.window(),
+                    };
+                    match *kind {
+                        AttnList::TwoPass => {
+                            unsafe { gk::g4_attn(args, tiles)?.execute(cx.exec) }.map_err(launch_err("g4_attn"))?;
+                        }
+                        AttnList::Block(bn) | AttnList::Fast(bn) => {
+                            unsafe { gk::g4_attn1(args, tiles1, bn)?.execute(cx.exec) }.map_err(launch_err("g4_attn1"))?;
+                        }
+                    }
+                }
             }
             G4Op::RouterNorm { layer, x, root, out } => unsafe {
                 let (o, xt, sw) = (v(out)?.tile::<bf16>()?, v(x)?.tile::<bf16>()?,
@@ -969,6 +1151,26 @@ impl Kernels for G4Kernels {
                 gk::ffn_out(&r, &a, &b, &w1, &w2, &w, layer_scalar, r.shape()[0] as usize, eps)?
                     .execute(cx.exec)
                     .map_err(launch_err("g4_ffn_out"))?;
+            },
+            G4Op::PostAttn { layer, x, w, norm_ff, w_mlp, root, norm_ff2, q, s, rn, xe, residual_out, .. } => unsafe {
+                let igs = Self::a_gs(cx, w_mlp)?;
+                let (r, o, wp) = (v(residual_out)?.tile::<bf16>()?, v(x)?.tile::<bf16>()?, wt(w)?.tile::<bf16>()?);
+                let (qt, st, wf) = (v(q)?.tile::<f4e2m1fnx2>()?, v(s)?.tile::<f8e4m3fn>()?, wt(norm_ff)?.tile::<bf16>()?);
+                let (rnt, rs) = (v(rn)?.tile::<bf16>()?, lw(layer, LayerWeight::RouterScale)?.tile::<bf16>()?);
+                let (xet, wf2) = (v(xe)?.tile::<bf16>()?, wt(norm_ff2)?.tile::<bf16>()?);
+                gk::post_attn(&r, &o, &wp, &qt, &st, &wf, igs, &rnt, &rs, root, &xet, &wf2, r.shape()[0] as usize, eps)?
+                    .execute(cx.exec)
+                    .map_err(launch_err("g4_post_attn"))?;
+            },
+            G4Op::FfnOutNorm { layer, mlp, moe, layer_scalar, w_next, hn, residual_out, .. } => unsafe {
+                let (r, a, b) = (v(residual_out)?.tile::<bf16>()?, v(mlp)?.tile::<bf16>()?, v(moe)?.tile::<bf16>()?);
+                let w1 = lw(layer, LayerWeight::PostFfNorm1)?.tile::<bf16>()?;
+                let w2 = lw(layer, LayerWeight::PostFfNorm2)?.tile::<bf16>()?;
+                let w = lw(layer, LayerWeight::PostFfNorm)?.tile::<bf16>()?;
+                let (h, wn) = (v(hn)?.tile::<bf16>()?, wt(w_next)?.tile::<bf16>()?);
+                gk::ffn_out_norm(&r, &a, &b, &w1, &w2, &w, layer_scalar, &h, &wn, r.shape()[0] as usize, eps)?
+                    .execute(cx.exec)
+                    .map_err(launch_err("g4_ffn_out_norm"))?;
             },
             G4Op::GatherAnswers { src, out } => {
                 let o = v(out)?;

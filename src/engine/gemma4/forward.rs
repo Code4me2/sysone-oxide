@@ -32,7 +32,23 @@ pub struct G4Forward {
     pub taps: Vec<(String, ValueId)>,
 }
 
+/// Whether the forward uses the fused norm kernels (`SYSONE_G4_FUSED_NORMS`, default on; `0` runs G1's separate
+/// kernels, bit-identical): [`G4Op::PostAttn`] for the four norms after the attention, [`G4Op::FfnOutNorm`] for the
+/// layer end with the next layer's input norm.
+pub fn fused_norms() -> Result<bool> {
+    match std::env::var("SYSONE_G4_FUSED_NORMS").as_deref() {
+        Err(_) | Ok("") | Ok("1") => Ok(true),
+        Ok("0") => Ok(false),
+        Ok(other) => anyhow::bail!("SYSONE_G4_FUSED_NORMS={other:?}: expected 1 or 0"),
+    }
+}
+
 pub fn build(cfg: &Gemma4Config, w: &Gemma4Weights, n_slots: usize, taps: &Taps) -> Result<G4Forward> {
+    build_with(cfg, w, n_slots, taps, fused_norms()?)
+}
+
+pub fn build_with(cfg: &Gemma4Config, w: &Gemma4Weights, n_slots: usize, taps: &Taps, fused: bool)
+    -> Result<G4Forward> {
     let t = &cfg.text_config;
     let h = t.hidden_size;
     let mut g = StepGraph::new();
@@ -42,12 +58,21 @@ pub fn build(cfg: &Gemma4Config, w: &Gemma4Weights, n_slots: usize, taps: &Taps)
     let mut x = g.value(bf, vec![tok, fx(h)]);
     g.push(GraphOp::G4(G4Op::EmbedScale { scale: cfg.embed_scale(), out: x }));
     let mut out_taps = Vec::new();
-    for i in 0..t.num_hidden_layers {
+    // The next layer's input norm when the previous layer's end computed it (fused).
+    let mut next_hn: Option<ValueId> = None;
+    let nl = t.num_hidden_layers;
+    for i in 0..nl {
         let geo = cfg.layer_geom(i);
         let lw = |s| WeightRef::Layer(i, s);
         let (qc, kc) = (geo.q_cols(), geo.kv_cols());
-        let hn = g.value(bf, vec![tok, fx(h)]);
-        g.push(GraphOp::G4(G4Op::RmsNorm { x: x.into(), w: lw(L::InputNorm), out: hn }));
+        let hn = match next_hn.take() {
+            Some(hn) => hn,
+            None => {
+                let hn = g.value(bf, vec![tok, fx(h)]);
+                g.push(GraphOp::G4(G4Op::RmsNorm { x: x.into(), w: lw(L::InputNorm), out: hn }));
+                hn
+            }
+        };
         let q = g.value(bf, vec![tok, fx(qc)]);
         g.push(GraphOp::Gemm { x: hn.into(), w: lw(L::AttnQ), out: q });
         let kv_cols = if geo.k_eq_v { kc } else { 2 * kc };
@@ -72,7 +97,17 @@ pub fn build(cfg: &Gemma4Config, w: &Gemma4Weights, n_slots: usize, taps: &Taps)
         let o = g.value(bf, vec![tok, fx(h)]);
         g.push(GraphOp::Gemm { x: a.into(), w: lw(L::AttnO), out: o });
         let hres = g.value(bf, vec![tok, fx(h)]);
-        g.push(GraphOp::G4(G4Op::AddNorm { residual: x, x: o, w: lw(L::PostNorm), residual_out: hres }));
+        let gu_n = w.layers[i].mlp.gate_up.out_features();
+        let (q1, s1) = (g.value(GraphDType::U8, vec![tok, fx(h / 2)]), g.value(GraphDType::F8E4M3, vec![tok, fx(h / 16)]));
+        let rn = g.value(bf, vec![tok, fx(h)]);
+        let xe = g.value(bf, vec![tok, fx(h)]);
+        if fused {
+            g.push(GraphOp::G4(G4Op::PostAttn { layer: i, residual: x, x: o, w: lw(L::PostNorm), norm_ff: lw(L::PreFfNorm),
+                                                w_mlp: lw(L::MlpGateUp), root: cfg.router_root_scale(),
+                                                norm_ff2: lw(L::PreFfNorm2), q: q1, s: s1, rn, xe, residual_out: hres }));
+        } else {
+            g.push(GraphOp::G4(G4Op::AddNorm { residual: x, x: o, w: lw(L::PostNorm), residual_out: hres }));
+        }
         let sub = taps.sublayers && taps.layers.contains(&i);
         let mut tap = |g: &mut StepGraph, name: String, src: ValueId| {
             let c = g.value(bf, g.spec(src).shape.clone());
@@ -84,9 +119,9 @@ pub fn build(cfg: &Gemma4Config, w: &Gemma4Weights, n_slots: usize, taps: &Taps)
             tap(&mut g, format!("mid{i}"), hres);
         }
         // Dense MLP.
-        let gu_n = w.layers[i].mlp.gate_up.out_features();
-        let (q1, s1) = (g.value(GraphDType::U8, vec![tok, fx(h / 2)]), g.value(GraphDType::F8E4M3, vec![tok, fx(h / 16)]));
-        g.push(GraphOp::G4(G4Op::RmsNormNvfp4 { x: hres, norm: lw(L::PreFfNorm), w: lw(L::MlpGateUp), q: q1, s: s1 }));
+        if !fused {
+            g.push(GraphOp::G4(G4Op::RmsNormNvfp4 { x: hres, norm: lw(L::PreFfNorm), w: lw(L::MlpGateUp), q: q1, s: s1 }));
+        }
         let gu = g.value(bf, vec![tok, fx(gu_n)]);
         g.push(GraphOp::GemmNvfp4 { q: q1.into(), s: s1.into(), w: lw(L::MlpGateUp), out: gu });
         if sub {
@@ -99,15 +134,17 @@ pub fn build(cfg: &Gemma4Config, w: &Gemma4Weights, n_slots: usize, taps: &Taps)
         let m1 = g.value(bf, vec![tok, fx(h)]);
         g.push(GraphOp::GemmNvfp4 { q: q2.into(), s: s2.into(), w: lw(L::MlpDown), out: m1 });
         // Router and experts.
-        let rn = g.value(bf, vec![tok, fx(h)]);
-        g.push(GraphOp::G4(G4Op::RouterNorm { layer: i, x: hres, root: cfg.router_root_scale(), out: rn }));
+        if !fused {
+            g.push(GraphOp::G4(G4Op::RouterNorm { layer: i, x: hres, root: cfg.router_root_scale(), out: rn }));
+        }
         let rl = g.value(bf, vec![tok, fx(t.num_experts)]);
         g.push(GraphOp::Gemm { x: rn.into(), w: lw(L::RouterProj), out: rl });
         let k = t.top_k_experts;
         let (idx, rw) = (g.value(GraphDType::I32, vec![tok, fx(k)]), g.value(GraphDType::F32, vec![tok, fx(k)]));
         g.push(GraphOp::G4(G4Op::RouterTopK { layer: i, logits: rl, idx, w: rw }));
-        let xe = g.value(bf, vec![tok, fx(h)]);
-        g.push(GraphOp::G4(G4Op::RmsNorm { x: hres.into(), w: lw(L::PreFfNorm2), out: xe }));
+        if !fused {
+            g.push(GraphOp::G4(G4Op::RmsNorm { x: hres.into(), w: lw(L::PreFfNorm2), out: xe }));
+        }
         let m2 = g.value(bf, vec![tok, fx(h)]);
         g.push(GraphOp::G4(G4Op::Moe { layer: i, x: xe, idx, w: rw, out: m2 }));
         if sub {
@@ -115,8 +152,17 @@ pub fn build(cfg: &Gemma4Config, w: &Gemma4Weights, n_slots: usize, taps: &Taps)
             tap(&mut g, format!("moe{i}"), m2);
         }
         let xn = g.value(bf, vec![tok, fx(h)]);
-        g.push(GraphOp::G4(G4Op::FfnOut { layer: i, residual: hres, mlp: m1, moe: m2,
-                                          layer_scalar: w.layers[i].layer_scalar, residual_out: xn }));
+        if fused && i + 1 < nl {
+            let hn2 = g.value(bf, vec![tok, fx(h)]);
+            g.push(GraphOp::G4(G4Op::FfnOutNorm { layer: i, residual: hres, mlp: m1, moe: m2,
+                                                  layer_scalar: w.layers[i].layer_scalar,
+                                                  w_next: WeightRef::Layer(i + 1, L::InputNorm), hn: hn2,
+                                                  residual_out: xn }));
+            next_hn = Some(hn2);
+        } else {
+            g.push(GraphOp::G4(G4Op::FfnOut { layer: i, residual: hres, mlp: m1, moe: m2,
+                                              layer_scalar: w.layers[i].layer_scalar, residual_out: xn }));
+        }
         x = xn;
         if taps.layers.contains(&i) {
             tap(&mut g, format!("layer{i}"), x);

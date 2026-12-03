@@ -250,7 +250,11 @@ fn main() -> Result<()> {
             );
             let weights = Some(if args.engine == EngineKind::Nvfp4 { WeightFormat::Nvfp4 } else { WeightFormat::Bf16 });
             let opts = EngineOptions {
-                buckets: EngineOptions::buckets_up_to(max_step),
+                buckets: if model_type == "gemma4" && sysone::engine::gemma4::config::long_context()? {
+                    sysone::engine::gemma4::config::long_buckets_up_to(max_step)
+                } else {
+                    EngineOptions::buckets_up_to(max_step)
+                },
                 cuda_graphs: !args.no_cuda_graphs && !args.exact_token_eager,
                 execution_mode: if args.exact_token_eager { ExecutionMode::ExactEager } else { ExecutionMode::Bucketed },
                 max_prefixes: args.max_prefixes,

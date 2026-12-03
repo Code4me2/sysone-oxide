@@ -111,7 +111,7 @@ impl Gemma4Engine {
         };
         eprintln!(
             "sysone engine: gemma4 nvfp4 weights ({} NVFP4 projections): loaded {:.1} GiB in {:.1} s; arena {:.2} GiB \
-             (largest bucket {} tokens), MoE/QDQ scratch {:.2} GiB; NVFP4 GEMMs {}; MoE {}; {}; full attention {}",
+             (largest bucket {} tokens), MoE/QDQ scratch {:.2} GiB; NVFP4 GEMMs {}; MoE {}; attention {}; {}; full attention {}",
             e.load_report.nvfp4_projections,
             e.load_report.device_bytes as f64 / GIB,
             t0.elapsed().as_secs_f64(),
@@ -120,6 +120,7 @@ impl Gemma4Engine {
             e.kernels.scratch_bytes() as f64 / GIB,
             e.kernels.numerics().name(),
             e.kernels.moe_path().name(),
+            e.kernels.attn_kernel().name(),
             e.opts.execution_mode.name(e.graphs_enabled()),
             if e.cfg.block_bidirectional() { "block-bidirectional" } else { "causal" }
         );
@@ -382,6 +383,7 @@ impl DecisionEngine for Gemma4Engine {
             ("cuda_graphs", if self.graphs_enabled() { "enabled" } else { "disabled" }.into()),
             ("moe", self.kernels.moe_path().name().into()),
             ("nvfp4_gemm", self.kernels.numerics().name().into()),
+            ("attention_kernel", self.kernels.attn_kernel().name().into()),
             ("full_attention", if self.cfg.block_bidirectional() { "block_bidirectional" } else { "causal" }.into()),
             ("arch", self.arch.clone()),
         ]

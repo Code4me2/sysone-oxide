@@ -41,6 +41,11 @@ fn every_gemma4_kernel_compiles_for_sm121() {
         ("ffn_out", k, "kernels", "g4_ffn_out", vec![4096],
          vec![("r", m2), ("a", m2), ("b", m2), ("w1", v1), ("w2", v1), ("w", v1)]),
         ("router_norm", k, "kernels", "g4_router_norm", vec![4096], vec![("out", m2), ("x", m2), ("scale", v1)]),
+        ("post_attn", k, "kernels", "g4_post_attn", vec![4096, 2048, 256],
+         vec![("r", m2), ("o", m2), ("w_post", v1), ("q", m2), ("s", m2), ("w_ff", v1), ("rn", m2), ("rscale", v1),
+              ("xe", m2), ("w_ff2", v1)]),
+        ("ffn_out_norm", k, "kernels", "g4_ffn_out_norm", vec![4096],
+         vec![("r", m2), ("a", m2), ("b", m2), ("w1", v1), ("w2", v1), ("w", v1), ("hn", m2), ("w_next", v1)]),
         ("router_topk", k, "kernels", "g4_router_topk", vec![128, 8],
          vec![("idx", m2), ("wout", m2), ("logits", m2), ("pes", v1)]),
         ("router_topk tiny", k, "kernels", "g4_router_topk", vec![16, 4],
@@ -62,6 +67,10 @@ fn every_gemma4_kernel_compiles_for_sm121() {
          vec![("w", v1), ("pos", v1), ("inv_freq", v1)]),
         ("attn sliding", ak, "attn_kernels", "g4_attn", vec![16, 32, 256, 2, 32, 16, 8, 2, 1, 256], vec![]),
         ("attn full", ak, "attn_kernels", "g4_attn", vec![4, 32, 512, 8, 32, 16, 2, 2, 1, 256], vec![]),
+        ("attn1 sliding 64", ak, "attn_kernels", "g4_attn1", vec![32, 64, 256, 2, 64, 16, 8, 2, 256], vec![]),
+        ("attn1 sliding 128", ak, "attn_kernels", "g4_attn1", vec![32, 128, 256, 2, 64, 16, 8, 2, 256], vec![]),
+        ("attn1 full", ak, "attn_kernels", "g4_attn1", vec![8, 128, 512, 8, 64, 16, 2, 2, 256], vec![]),
+        ("attn1 tiny", ak, "attn_kernels", "g4_attn1", vec![16, 128, 512, 4, 64, 4, 1, 2, 256], vec![]),
     ];
     let mut failed = Vec::new();
     for (name, ast, module, f, g, st) in cases {
@@ -87,6 +96,7 @@ fn every_moe_kernel_compiles_for_sm121() {
     let cases: Vec<(&str, &str, Vec<usize>, Vec<(&str, &[i32])>)> = vec![
         ("fill_i32", "g4_fill_i32", vec![1024], vec![("out", v1)]),
         ("rank", "g4_moe_rank", vec![1024], vec![("rank", v1), ("idx", v1), ("counts", v1), ("header", v1)]),
+        ("chunk_header", "g4_moe_chunk_header", vec![], vec![("out", v1), ("header", v1)]),
         ("offsets", "g4_moe_offsets", vec![128, 128],
          vec![("off", v1), ("cnt", v1), ("ntiles", v1), ("tile_expert", v1), ("counts", v1)]),
         ("offsets tiny", "g4_moe_offsets", vec![16, 128],

@@ -40,6 +40,10 @@ struct Args {
     /// sized like the server's default (scratch for a 65k bucket).
     #[arg(long, value_delimiter = ',')]
     extra_buckets: Vec<usize>,
+    /// Long branches (G2): each step is one request whose state fills the target (with the 3 questions), instead of
+    /// many ~600-token requests. The frontend gets the long-context limits.
+    #[arg(long)]
+    long: bool,
 }
 
 const VOCAB: [&str; 16] = [
@@ -82,6 +86,23 @@ fn batch(fe: &Frontend, target: usize, words: usize) -> Result<(DecisionBatch, u
     Ok((b, n))
 }
 
+/// One request whose state is as long as fits `target` tokens with its 3 questions.
+fn long_batch(fe: &Frontend, target: usize) -> Result<(DecisionBatch, usize)> {
+    let mut words = target / 2 + 64;
+    loop {
+        ensure!(words > 16, "no long request fits {target} tokens");
+        let req = SystemOneRequest::from_body(body(0, words).as_bytes()).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let plan = fe.plan(&req, 1).map_err(|e| anyhow::anyhow!("{e}"))?;
+        if plan.total <= target {
+            let mut b = DecisionBatch::default();
+            plan.push_into(&mut b)?;
+            b.validate()?;
+            return Ok((b, 1));
+        }
+        words = ((words as f64 * target as f64 / plan.total as f64 * 0.999) as usize).min(words - 1);
+    }
+}
+
 fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(f64::total_cmp);
     v[v.len() / 2]
@@ -93,7 +114,12 @@ fn main() -> Result<()> {
     let a = Args::parse();
     let note = require_idle_gpu(a.allow_shared_gpu)?;
     println!("# bench_g4: {note}");
-    let fe = Frontend::load(&a.model, Limits::default()).context("frontend")?;
+    let limits = if a.long {
+        Limits { max_branch_tokens: usize::MAX / 4, max_request_tokens: usize::MAX / 4 }
+    } else {
+        Limits::default()
+    };
+    let fe = Frontend::load(&a.model, limits).context("frontend")?;
     let mut buckets: Vec<usize> = a.tokens.iter().chain(&a.extra_buckets).copied().collect();
     buckets.sort_unstable();
     buckets.dedup();
@@ -105,7 +131,7 @@ fn main() -> Result<()> {
               {:.2} GiB", t0.elapsed().as_secs_f64(), e.load_report.device_bytes as f64 / GIB, e.arena_bytes() as f64 / GIB,
              e.moe_scratch_bytes() as f64 / GIB, (total - free0) as f64 / GIB, total as f64 / GIB);
     for &target in &a.tokens {
-        let (b, n_req) = batch(&fe, target, a.state_words)?;
+        let (b, n_req) = if a.long { long_batch(&fe, target)? } else { batch(&fe, target, a.state_words)? };
         let bucket = e.pick_bucket(&b, 0).context("no bucket")?;
         let t = b.num_tokens();
         let t0 = Instant::now();
@@ -156,6 +182,10 @@ fn main() -> Result<()> {
             rec["profile_total_ms"] = serde_json::json!(total_ms);
             rec["profile"] = serde_json::json!(ops.iter().map(|(l, ms, n)| serde_json::json!([l, ms, n])).collect::<Vec<_>>());
         }
+        let (free, total) = e.memory()?;
+        rec["device_gib_in_use"] = serde_json::json!((total - free) as f64 / GIB);
+        rec["longest_branch"] = serde_json::json!(b.segments.iter().filter(|s| !s.is_prefix() && s.parent >= 0)
+            .map(|s| s.pos0 + s.len).max().unwrap_or(0));
         println!("{rec}");
     }
     let (free, total) = e.memory()?;
