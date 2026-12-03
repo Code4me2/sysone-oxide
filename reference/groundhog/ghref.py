@@ -366,3 +366,22 @@ def tree_ids(engine, request: dict, debias: int = 1):
     state, rendered = rendered_branches(engine, request, debias)
     prefix_ids, suffixes, _ = engine._split(state, rendered)
     return prefix_ids, suffixes
+
+
+# L1 (docs/L1-long.md): the rows of a block of n tokens whose hidden states the long-context taps keep.
+SAMPLE_ALL_UPTO = 1024
+SAMPLE_STRIDED = 256
+
+
+def sample_rows(n: int) -> list[int]:
+    """Every row of a block up to 1,024 tokens; else the first 32 rows, the rows around the sliding window
+    (992..1055), around the sysone 32,768-token branch cap (32,736..32,799) when present, 256 strided rows
+    (stride ceil(n / 256), so rows deep into the block), and the last 64 rows (the end of the block: the answer
+    position of a suffix). Positions are block-relative."""
+    if n <= SAMPLE_ALL_UPTO:
+        return list(range(n))
+    stride = -(-n // SAMPLE_STRIDED)
+    rows = set(range(32)) | set(range(992, 1056)) | set(range(0, n, stride)) | set(range(n - 64, n))
+    if n > 32800:
+        rows |= set(range(32736, 32800))
+    return sorted(r for r in rows if 0 <= r < n)

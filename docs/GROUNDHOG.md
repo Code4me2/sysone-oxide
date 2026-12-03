@@ -102,4 +102,10 @@ A first-principles estimate for GB10 at 16k-token batches is about 18–20k tok/
   engine (chunked MoE, long-input checks, the 131,072 / 262,144 profile behind `G4_LONG_CONTEXT_DEFAULT = false`
   until L1's gates pass); open problem: full-attention layers are quadratic and slow at long prefixes (285 s per
   131k-token request).
-- **Later:** vision, and checking long contexts.
+- **L1-long — long-context reference and gates** (branch `ws/l1-groundhog-long`):
+  - Done: docs/L1-long.md. A 10-request set from 7.7k to 130.8k tokens per branch (LongBench-v2 and LEDGAR, labeled).
+    Both references (W4A4 QDQ and bf16) run on it through R1's harness in a long-context mode, proven bit-identical
+    to the stock path where both fit. The `[groundhog_long.*]` gates are derived from those runs, including a per-row
+    max check on the hidden states of layers 0–5.
+  - sysone has not been run against them. Serving beyond 32,768 tokens per branch also needs sysone's limits raised.
+- **Later:** vision.

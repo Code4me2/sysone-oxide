@@ -22,6 +22,13 @@ corpus.json also get their hidden states (every prefix and suffix row, the TAPS 
 run's own forwards (hooks on the decoder layers and the final norm), saved as bf16 safetensors under
 <sysone-ref>/golden/dev/groundhog/taps/<name>/<id>.safetensors.
 
+--set long (L1, docs/L1-long.md) runs the long-context set (build_long_set.py, branches up to 131,072 tokens) with
+the long-context mode of longctx.py (query-chunked SDPA, lazily built masks, block-wise MoE combine; proven bit-identical to the stock path
+where both fit, longctx_proof.py) and the engine's limits raised to the set's (`engine_limits` in long/set.json).
+Its taps keep a sample of rows (ghref.sample_rows: every row of a short block; first, last, around the window and
+the 32k boundary, and strided rows of a long one), selected on the GPU inside the hook, so 131k-token forwards do
+not copy whole residual streams; the row positions are saved next to them (`rows/prefix`, `rows/suffix<b>`).
+
 Parts (full data): <sysone-ref>/golden/dev/groundhog/runs/<set>/<name>/part-NNN.json.
 Merged (committed): tests/golden/dev/groundhog/<set>/runs/<name>.json; sha256 of parts and taps in
 tests/golden/dev/groundhog/manifest.json.
@@ -55,6 +62,17 @@ def load_set(name: str) -> tuple[list[dict], dict]:
             c = cases[e["id"]]
             out.append({"id": e["id"], "debias": c["debias"], "request": c["body"], "taps": e["taps"]})
         return out, sel
+    if name == "long":
+        import build_long_set as bl
+        import hashlib
+
+        sel = json.loads(bl.OUT_SET.read_text())
+        body = bl.OUT_BIN.read_bytes()
+        if hashlib.sha256(body).hexdigest() != sel["requests_sha256"]:
+            raise SystemExit(f"{bl.OUT_BIN} does not match {bl.OUT_SET}; rerun build_long_set.py")
+        reqs = {r["id"]: r for r in (json.loads(l) for l in body.decode("utf-8").split("\n") if l)}
+        return [{"id": m["id"], "debias": m["debias"], "request": reqs[m["id"]]["request"], "taps": m["taps"]}
+                for m in sel["manifest"]], sel
     import evalset
 
     sel = json.loads((ghref.GOLDEN / "eval" / "set.json").read_text())
@@ -128,6 +146,73 @@ class Taps:
             h.remove()
 
 
+class SampledTaps(Taps):
+    """Taps that keep only ghref.sample_rows' rows (long set): `prepare(path, P, sufs)` before the forward, then the
+    hook keeps, per call, the columns that call can contribute (selected on the device, then copied)."""
+
+    def prepare(self, path: str, P: int, sufs: list[int]):
+        self.path, self.P, self.sufs = path, P, sufs
+        self.pre = ghref.sample_rows(P)
+        self.suf = [ghref.sample_rows(n) for n in sufs]
+        self.suf_union = sorted({j for s in self.suf for j in s})
+        self.ncall = {t: 0 for t in ghref.TAPS}
+
+    def _cols(self, call: int, T: int) -> list[int]:
+        if self.path in ("batched", "sequential"):
+            if call == 0:
+                assert T == self.P, (T, self.P)
+                return self.pre
+            return [j for j in self.suf_union if j < T]
+        return sorted(set(self.pre) | {self.P + j for j in self.suf_union if self.P + j < T})
+
+    def _hook(self, name):
+        def hook(module, args, output):
+            if self.armed:
+                import torch
+
+                h = output[0] if isinstance(output, tuple) else output
+                cols = self._cols(self.ncall[name], h.shape[1])
+                self.ncall[name] += 1
+                idx = torch.tensor(cols, dtype=torch.long, device=h.device)
+                self.calls[name].append((cols, h.detach().index_select(1, idx).to("cpu")))
+        return hook
+
+    def assemble(self, path: str, P: int, sufs: list[int]) -> dict:
+        import torch
+
+        assert (path, P, sufs) == (self.path, self.P, self.sufs)
+        out = {"rows/prefix": torch.tensor(self.pre, dtype=torch.int64)}
+        for b, s in enumerate(self.suf):
+            out[f"rows/suffix{b}"] = torch.tensor(s, dtype=torch.int64)
+
+        def pick(cols, h, row, want, offset=0):
+            pos = {c: i for i, c in enumerate(cols)}
+            return h[row, [pos[offset + j] for j in want]]
+
+        for t, calls in self.calls.items():
+            if path in ("batched", "sequential"):
+                cols, h = calls[0]
+                out[f"{t}/prefix"] = h[0]
+                b = 0
+                for cols, h in calls[1:]:
+                    for row in range(h.shape[0]):
+                        out[f"{t}/suffix{b}"] = pick(cols, h, row, self.suf[b])
+                        b += 1
+                assert b == len(sufs), (t, b, len(sufs))
+            elif path == "per_question":
+                assert len(calls) == len(sufs)
+                out[f"{t}/prefix"] = pick(*calls[0], 0, self.pre)
+                for b, (cols, h) in enumerate(calls):
+                    out[f"{t}/suffix{b}"] = pick(cols, h, 0, self.suf[b], P)
+            else:
+                assert len(calls) == 1 and calls[0][1].shape[0] == len(sufs)
+                cols, h = calls[0]
+                out[f"{t}/prefix"] = pick(cols, h, 0, self.pre)
+                for b in range(len(sufs)):
+                    out[f"{t}/suffix{b}"] = pick(cols, h, b, self.suf[b], P)
+        return {k: v.contiguous() for k, v in out.items()}
+
+
 def done_ids(set_name: str, name: str) -> set[str]:
     out = set()
     for p in sorted((PARTS / set_name / name).glob("part-*.json")):
@@ -154,22 +239,69 @@ def run(args) -> None:
         return
     fork = args.path if args.path in ("batched", "sequential") else "sequential"
     engine = ghref.load_engine(fork, weights=args.weights)
+    long_cfg = {}
+    if args.set == "long":
+        import longctx
+        import build_long_set as bl
+
+        engine.max_branch_tokens = bl.LONG_MAX_BRANCH_TOKENS
+        engine.max_request_tokens = bl.LONG_MAX_REQUEST_TOKENS
+        long_cfg = {"longctx": {**longctx.install(args.chunk), "lean_moe_layers": longctx.install_lean_moe(engine.model)},
+                    "pytorch_cuda_alloc_conf": __import__("os").environ.get("PYTORCH_CUDA_ALLOC_CONF"),
+                    "engine_limits": {"max_branch_tokens": engine.max_branch_tokens,
+                                      "max_request_tokens": engine.max_request_tokens}}
     if args.attention == "causal":
         # Diagnostic only (docs/R1.md): what stock serve.patch serves, since it reads `modeling_overrides` and the
         # checkpoint declares `baseten_modeling_overrides`, so ReadoutConfig falls back to causal attention.
         from qev import readout as ro
 
         engine.readout.config = ro.ReadoutConfig(attention="causal", readout="slot_lm")
+    diag = {}
+    if args.sliding_window:
+        # Diagnostic only (L1, docs/L1-long.md): a wrong sliding-window edge, for validating the gates.
+        tc = engine.model.config.get_text_config()
+        diag["sliding_window_override"] = [tc.sliding_window, args.sliding_window]
+        tc.sliding_window = args.sliding_window
+        for layer in engine.model.model.language_model.layers:
+            if layer.self_attn.is_sliding:
+                layer.self_attn.sliding_window = args.sliding_window
+    if args.truncate_branch:
+        # Diagnostic only (L1): what a server that silently truncates long inputs returns. The state is cut (at a
+        # character boundary, keeping its beginning; the questions stay whole) until qev's `longest` <= N; records
+        # whose questions alone exceed N are skipped.
+        kept, cut = [], {}
+        for it in todo:
+            def longest(c, it=it):
+                req = {**it["request"], "state": it["request"]["state"][:c]}
+                pre, sufs = ghref.tree_ids(engine, req, it["debias"])
+                return len(pre) + max(len(x) for x in sufs)
+            full = len(it["request"]["state"])
+            if longest(full) <= args.truncate_branch:
+                kept.append(it)
+                continue
+            if longest(0) > args.truncate_branch:
+                cut[it["id"]] = None
+                continue
+            lo, hi = 0, full
+            while hi - lo > 1:
+                mid = (lo + hi) // 2
+                lo, hi = (mid, hi) if longest(mid) <= args.truncate_branch else (lo, mid)
+            kept.append({**it, "request": {**it["request"], "state": it["request"]["state"][:lo]}})
+            cut[it["id"]] = {"state_chars": [full, lo], "longest": longest(lo)}
+        todo = [i for i in kept if i["id"] not in cut or cut[i["id"]] is not None]
+        diag["truncate_branch"] = {"limit": args.truncate_branch, "records": cut}
     ghref.set_path(engine, args.path)
     load_s = time.time() - t0
     client = TestClient(create_app(engine, model_name=ghref.SERVED_NAME))
-    taps = Taps(engine.model)
+    taps = SampledTaps(engine.model) if args.set == "long" else Taps(engine.model)
 
     record: dict = {}
 
     def wrap(fn):
         def inner(state, rendered):
             prefix_ids, suffixes, _ = engine._split(state, rendered)
+            if taps.armed and isinstance(taps, SampledTaps):
+                taps.prepare(args.path, len(prefix_ids), [len(s) for s in suffixes])
             out = fn(state, rendered)
             record.update(prefix_ids=prefix_ids, suffixes=suffixes, branches=out)
             return out
@@ -229,7 +361,8 @@ def run(args) -> None:
             "config": {"path": args.path, "engine_fork_mode": engine.info.fork_mode, "head_dtype": engine.head_dtype,
                        **({"attention_override": "causal"} if args.attention == "causal" else {}),
                        "attention": engine.readout.config.attention, "qdq": engine.info.extra["qdq"],
-                       **({"weights": args.weights} if args.weights != "qdq" else {})},
+                       **({"weights": args.weights} if args.weights != "qdq" else {}), **long_cfg,
+                       **({"diagnostic": diag} if diag else {})},
             "provenance": ghref.provenance({"load_seconds": round(load_s, 1)}, weights=args.weights),
             "batched_fallbacks": fallbacks, "results": results}
     out = PARTS / args.set / args.name
@@ -267,7 +400,10 @@ def merge(args) -> None:
              "prefix_sha256": r["prefix_sha256"],
              "branches": [{k: b[k] for k in ("qid", "kind", "n_slots", "suffix_tokens", "suffix_sha256", "logits",
                                              "probs")} for b in r["branches"]]}
-        if args.set == "eval":
+        if args.set == "long":
+            e["response"] = r["response"]
+            e["answers"] = evalset.answer_vectors(it["request"], r["response"])
+        elif args.set == "eval":
             e["answers"] = evalset.answer_vectors(it["request"], r["response"])
         else:
             e["response"] = r["response"]
@@ -297,7 +433,8 @@ def merge(args) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--set", required=True, choices=["corpus", "eval"])
+    ap.add_argument("--set", required=True, choices=["corpus", "eval", "long"])
+    ap.add_argument("--chunk", type=int, default=4096, help="--set long: query rows per SDPA call (longctx.py)")
     ap.add_argument("--name", required=True)
     ap.add_argument("--path", choices=["batched", "sequential", "per_question", "per_question_batched"])
     ap.add_argument("--max-seconds", type=float, default=1500.0,
@@ -307,6 +444,10 @@ def main() -> None:
                     help="causal: diagnostic run of what stock serve.patch serves (not a reference path)")
     ap.add_argument("--weights", default="qdq", choices=sorted(ghref.WEIGHTS),
                     help="qdq: R1's W4A4 QDQ reference (runs gh_*); bf16: B1's unquantized reference (runs bf_*)")
+    ap.add_argument("--sliding-window", type=int, default=None,
+                    help="diagnostic (L1): run with this sliding window instead of the config's (not a reference path)")
+    ap.add_argument("--truncate-branch", type=int, default=None,
+                    help="diagnostic (L1): cut each state so the longest branch is <= N tokens (not a reference path)")
     ap.add_argument("--merge", action="store_true")
     args = ap.parse_args()
     prefix = ghref.WEIGHTS[args.weights][2]
