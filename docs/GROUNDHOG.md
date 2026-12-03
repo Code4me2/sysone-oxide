@@ -97,5 +97,9 @@ A first-principles estimate for GB10 at 16k-token batches is about 18–20k tok/
     eval gates, so it is accepted under the policy (docs/G1.md, "Evaluation after B1").
   - Since 2026-12-03 the fp4 mode is the default (`SYSONE_G4_FP4_GEMM=fp4`; `qdq` stays available). It is 1.37x faster
     at 16k and needs no bf16 expert cache.
-- **G2 — attention speed:** sliding-window segment attention and the norm/RoPE fusions.
+- **G2 — attention speed and long context:** done, docs/G2.md. Retuned reference attention and bit-identical norm
+  fusions: 9.6k tok/s at 16k in `fp4` (+11%), 6.7k in `qdq`; every binding gate passes in both modes. Long-context
+  engine (chunked MoE, long-input checks, the 131,072 / 262,144 profile behind `G4_LONG_CONTEXT_DEFAULT = false`
+  until L1's gates pass); open problem: full-attention layers are quadratic and slow at long prefixes (285 s per
+  131k-token request).
 - **Later:** vision, and checking long contexts.
