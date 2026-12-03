@@ -98,4 +98,10 @@ A first-principles estimate for GB10 at 16k-token batches is about 18–20k tok/
   - Since 2026-12-03 the fp4 mode is the default (`SYSONE_G4_FP4_GEMM=fp4`; `qdq` stays available). It is 1.37x faster
     at 16k and needs no bf16 expert cache.
 - **G2 — attention speed:** sliding-window segment attention and the norm/RoPE fusions.
-- **Later:** vision, and checking long contexts.
+- **L1-long — long-context reference and gates** (branch `ws/l1-groundhog-long`):
+  - Done: docs/L1-long.md. A 10-request set from 7.7k to 130.8k tokens per branch (LongBench-v2 and LEDGAR, labeled).
+    Both references (W4A4 QDQ and bf16) run on it through R1's harness in a long-context mode, proven bit-identical
+    to the stock path where both fit. The `[groundhog_long.*]` gates are derived from those runs, including a per-row
+    max check on the hidden states of layers 0–5.
+  - sysone has not been run against them. Serving beyond 32,768 tokens per branch also needs sysone's limits raised.
+- **Later:** vision.

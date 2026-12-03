@@ -45,6 +45,7 @@ hardware, not an automatically current support matrix or a new optimized-qev com
 | [R1](R1.md) | groundhog-1 W4A4 QDQ reference, goldens, reference noise and the `[groundhog.*]` gates |
 | [G1](G1.md) | groundhog-1 speed: grouped MoE without host sync, CUDA graphs, time budget |
 | [B1](B1.md) | groundhog-1 bf16 reference, W4A4 quantization cost and the bf16-anchored `[groundhog_bf16.*]` gates |
+| [L1-long](L1-long.md) | groundhog-1 long-context (to 131,072 tokens) reference, faithfulness proof of its chunked mode and the `[groundhog_long.*]` gates |
 
 ### Historical operational collaboration material
 
