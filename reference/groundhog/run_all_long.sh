@@ -14,16 +14,13 @@ export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 # The records whose branches are <= 32,768 tokens (requests <= 33,150): the only ones whose per_question_batched
 # forward (every branch as one padded batch, no cache) fits in GB10's 128 GB (lb-32k: 86 GB peak; 64k records
 # would need ~120 GB, 131k ones far more).
-# GPU budget: per_question (one full forward per branch, no cache) costs ~28 min per 130k-token record in bf16, so it
-# runs on the records up to 65,536 tokens; the run-to-run rerun covers those <= 32k plus one 131k record.
+# Every other path and the run-to-run rerun cover all 10 records (per_question: ~28 min per 130k-token record).
 SUB=ledgar-8k,lb-16k,lbsuf-16k,lb-32k,ledgar-32k
-SUB64=$SUB,lb-64k,ledgar-64k
-SUBR2=$SUB,ledgar-128k
 R=("gh_long_batched batched qdq" "bf_long_batched batched bf16"
    "gh_long_sequential sequential qdq" "bf_long_sequential sequential bf16"
-   "gh_long_perq per_question qdq --only $SUB64" "bf_long_perq per_question bf16 --only $SUB64"
+   "gh_long_perq per_question qdq" "bf_long_perq per_question bf16"
    "gh_long_perq_bN per_question_batched qdq --only $SUB" "bf_long_perq_bN per_question_batched bf16 --only $SUB"
-   "gh_long_batched_r2 batched qdq --only $SUBR2" "bf_long_batched_r2 batched bf16 --only $SUBR2")
+   "gh_long_batched_r2 batched qdq" "bf_long_batched_r2 batched bf16")
 for r in "${R[@]}"; do
   set -- $r
   n=$1; p=$2; w=$3; shift 3

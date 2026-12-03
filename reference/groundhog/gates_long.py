@@ -419,7 +419,12 @@ def validation(rep: dict, th: dict) -> dict:
         if not trunc and tid and (TAPS_BIN / name).exists():
             hq, hb = hidden_stats(tap_rel(name, GOLD_Q, tid)), hidden_stats(tap_rel(name, GOLD_B, tid))
             # the reference paths on the same subset, for scale
-        ref_same = {x: check_qdq(th, e2e=compare(runs[x], runs[GOLD_Q], cov)) for x in gh if x != GOLD_Q}
+        ref_same = {}
+        for x in gh:
+            if x != GOLD_Q:
+                c = compare(runs[x], runs[GOLD_Q], cov)
+                if c["requests"]:
+                    ref_same[x] = check_qdq(th, e2e=c)
         out["diagnostics"][name] = {
             "what": what, "records": cov,
             "qdq_failures": check_qdq(th, e2e=eq, ev=ev, hidden=hq), "bf16_failures": check_bf16(th, e2e=eb, hidden=hb),
