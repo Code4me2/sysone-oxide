@@ -88,7 +88,8 @@ fn batch(fe: &Frontend, target: usize, words: usize) -> Result<(DecisionBatch, u
 
 /// One request whose state is as long as fits `target` tokens with its 3 questions.
 fn long_batch(fe: &Frontend, target: usize) -> Result<(DecisionBatch, usize)> {
-    let mut words = target / 2 + 64;
+    // About one token per benchmark word; start above the target and shrink.
+    let mut words = target + 64;
     loop {
         ensure!(words > 16, "no long request fits {target} tokens");
         let req = SystemOneRequest::from_body(body(0, words).as_bytes()).map_err(|e| anyhow::anyhow!("{e:?}"))?;
