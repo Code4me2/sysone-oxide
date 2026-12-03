@@ -18,7 +18,7 @@ native-FP4 mode), written to <name>.gate_bf16.json.
 
 Which gates bind follows the engine's NVFP4 numerics (the user's policy, docs/B1.md), not the command line: the POST
 step records the server's `nvfp4_gemm` label from `/metrics` (`sysone_engine_info`) in every part; for parts without
-it, `SYSONE_G4_FP4_GEMM` in build.json's env decides (unset: the default `qdq`). `qdq`: [groundhog.eval] binds
+it, `SYSONE_G4_FP4_GEMM` in build.json's env decides (unset: `qdq`, the default before 2026-12-03; every part since records the label). `qdq`: [groundhog.eval] binds
 ([groundhog_bf16.eval] is reported with --bf16). `fp4`: [groundhog.eval] and [groundhog_bf16.eval] both bind, with or
 without --bf16. Parts of mixed or unknown numerics are refused (`--numerics` names them for older parts that recorded
 neither). The exit status is nonzero if a binding gate fails.

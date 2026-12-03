@@ -86,14 +86,16 @@ A first-principles estimate for GB10 at 16k-token batches is about 18–20k tok/
   - Done: docs/B1.md. The unquantized baselabs/groundhog-1 through R1's harness on R1's inputs; W4A4 vs bf16
     distances (no measurable eval accuracy cost, 12–13% top-1 churn, 4% hidden error at layer 0); the
     `[groundhog_bf16.*]` gates ("no farther from bf16 than the W4A4 reference").
-  - Policy: the default path keeps every `[groundhog]` gate. A native-FP4 mode must pass `[groundhog_bf16]` plus the
+  - Policy: the `qdq` mode keeps every `[groundhog]` gate. The native-FP4 mode must pass `[groundhog_bf16]` plus the
     `[groundhog]` e2e, top-1, card, batch-invariance and eval gates; for that mode only, `[groundhog_bf16.hidden.*]`
     replaces `[groundhog.hidden.*]`.
 - **G1 — MoE speed:** routing, gather + per-expert quantize, grouped NVFP4 GEMMs with fixed tiling (batch-invariant),
   and a deterministic combine.
-  - Done: docs/G1.md. Device-side grouped MoE and CUDA graphs: 6.3k tok/s at 16k in the default numerics
+  - Done: docs/G1.md. Device-side grouped MoE and CUDA graphs: 6.3k tok/s at 16k in the `qdq` numerics (the default until 2026-12-03)
     (bit-identical to G0, every gate passes; +42.5 GiB for cached bf16 expert weights) and 8.6k in the fp4 mode.
     After the B1 merge the fp4 mode passes `[groundhog_bf16]` plus R1's e2e, card, top-1, batch-invariance and
     eval gates, so it is accepted under the policy (docs/G1.md, "Evaluation after B1").
+  - Since 2026-12-03 the fp4 mode is the default (`SYSONE_G4_FP4_GEMM=fp4`; `qdq` stays available). It is 1.37x faster
+    at 16k and needs no bf16 expert cache.
 - **G2 — attention speed:** sliding-window segment attention and the norm/RoPE fusions.
 - **Later:** vision, and checking long contexts.

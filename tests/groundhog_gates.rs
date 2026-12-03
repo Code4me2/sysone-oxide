@@ -18,8 +18,8 @@
 //! multi-option branches; flips above `top1_margin`) and the hidden taps vs `taps/bf_batched` (mean, p50, p99).
 //!
 //! **Which gates bind** follows the engine's NVFP4 numerics (`SYSONE_G4_FP4_GEMM`, the user's gate policy, docs/B1.md):
-//! - `qdq` (the default): every `[groundhog]` gate; the `[groundhog_bf16]` results are reported only.
-//! - `fp4` (native FP4): every `[groundhog_bf16]` gate plus `[groundhog]` e2e, card, top-1 and batch invariance;
+//! - `qdq`: every `[groundhog]` gate; the `[groundhog_bf16]` results are reported only.
+//! - `fp4` (native FP4, the default): every `[groundhog_bf16]` gate plus `[groundhog]` e2e, card, top-1 and batch invariance;
 //!   `[groundhog.hidden.*]` is replaced by `[groundhog_bf16.hidden.*]` and reported only.
 //!
 //! The eval gates run through the HTTP server: `reference/groundhog/run_sysone.sh` (the binding set follows the

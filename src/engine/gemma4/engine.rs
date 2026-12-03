@@ -139,7 +139,7 @@ impl Gemma4Engine {
         Ok(self.ctx.device_name()?)
     }
 
-    /// How the NVFP4 projections multiply (`SYSONE_G4_FP4_GEMM`, default the QDQ reference's numerics).
+    /// How the NVFP4 projections multiply (`SYSONE_G4_FP4_GEMM`, default the block-scaled FP4 MMA).
     pub fn numerics(&self) -> Nvfp4Numerics {
         self.kernels.numerics()
     }

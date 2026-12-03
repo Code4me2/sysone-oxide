@@ -10,13 +10,15 @@
 //! its expert (fixed tiles, row-independent GEMM), so a branch's result does not depend on its batch. The host
 //! synchronization makes the forward eager-only (no CUDA graph); G1 replaces this with device-side grouping.
 //!
-//! **NVFP4 GEMM numerics** ([`Nvfp4Numerics`], `SYSONE_G4_FP4_GEMM`). `qdq` (the default): the QDQ reference's
+//! **NVFP4 GEMM numerics** ([`Nvfp4Numerics`], `SYSONE_G4_FP4_GEMM`). `fp4` (the default): the block-scaled FP4 MMA (cuTile `Raw`), every product exact and
+//! one `1/(igs·wgs)` epilogue scale; each operand differs from the QDQ reference's bf16-rounded one by up to 2^-9,
+//! which FP4 activation rounding amplifies (docs/G0.md), so it is gated against the bf16 reference (docs/B1.md).
+//! `qdq`: the QDQ reference's
 //! arithmetic (compressed-tensors `run_compressed=False`, docs/R1.md): the activation rows and the weight are each
 //! dequantized to bf16 (`bf16(e2m1 · (s8 / global_scale))`, [`gk::dequant_nvfp4`]; the weight per call, into a
 //! scratch) and multiplied by a bf16 cuBLAS GEMM with fp32 accumulation and one pinned algorithm per weight shape
-//! (row-independent, so batch-invariant). `fp4`: the block-scaled FP4 MMA (cuTile `Raw`), every product exact and
-//! one `1/(igs·wgs)` epilogue scale; faster, but each operand differs from the reference's bf16-rounded one by up
-//! to 2^-9, which FP4 activation rounding amplifies (docs/G0.md).
+//! (row-independent, so batch-invariant); it passes every `[groundhog]` gate but is slower and caches 42.5 GiB of
+//! bf16 expert weights.
 //!
 //! Only the batch's real token rows are routed (the bucket's padding rows are skipped; their MoE output rows keep
 //! stale values that no real row reads).
@@ -162,9 +164,9 @@ impl MoeScratch {
 /// How the NVFP4 projections multiply (module docs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Nvfp4Numerics {
-    /// The QDQ reference's: bf16-dequantized operands, bf16 GEMM (the default).
+    /// The QDQ reference's: bf16-dequantized operands, bf16 GEMM.
     Qdq,
-    /// The block-scaled FP4 MMA.
+    /// The block-scaled FP4 MMA (the default).
     Fp4,
 }
 
@@ -176,11 +178,11 @@ impl Nvfp4Numerics {
         }
     }
 
-    /// `$SYSONE_G4_FP4_GEMM` (`qdq` or `fp4`), default `qdq`.
+    /// `$SYSONE_G4_FP4_GEMM` (`qdq` or `fp4`), default `fp4`.
     pub fn from_env() -> Result<Self> {
         match std::env::var("SYSONE_G4_FP4_GEMM").as_deref() {
-            Err(_) | Ok("") | Ok("qdq") => Ok(Self::Qdq),
-            Ok("fp4") => Ok(Self::Fp4),
+            Ok("qdq") => Ok(Self::Qdq),
+            Err(_) | Ok("") | Ok("fp4") => Ok(Self::Fp4),
             Ok(other) => bail!("SYSONE_G4_FP4_GEMM={other:?}: expected qdq or fp4"),
         }
     }
