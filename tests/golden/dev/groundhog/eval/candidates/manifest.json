@@ -70,5 +70,17 @@
    "bytes": 1291124,
    "sha256": "318e58fa2b919f17b310fd2186a599a3926e8f7daf3954221cf8267979ddc6d8"
   }
+ },
+ "sysone_g2f_fp4": {
+  "candidates/sysone_g2f_fp4/eval/part-000.json": {
+   "bytes": 1291236,
+   "sha256": "4ebb0e8ec8958adf0d7786b0196e7f07cb963ea12f38d25aa84b0f5cbc352f1e"
+  }
+ },
+ "sysone_g2f_qdq": {
+  "candidates/sysone_g2f_qdq/eval/part-000.json": {
+   "bytes": 1291130,
+   "sha256": "974ec10cccb6e8a2fffed7455be22b7c2520127eb366937d675af7ad3b3072a6"
+  }
  }
 }

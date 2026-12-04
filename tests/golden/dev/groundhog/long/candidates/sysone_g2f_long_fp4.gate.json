@@ -1,0 +1,99 @@
+{
+ "gate": "groundhog_long.qdq.eval",
+ "limit_acc_drop": 0.2143,
+ "numerics": [
+  "fp4"
+ ],
+ "questions": 15,
+ "correct": 9,
+ "golden_correct": 8,
+ "acc_drop": -0.06666666666666667,
+ "pass": true,
+ "mean_p_gold": 0.46826893333333336,
+ "per_question": {
+  "ledgar-8k/needle0": {
+   "correct": false,
+   "p_gold": 0.030421,
+   "choice": "Vesting"
+  },
+  "ledgar-8k/needle1": {
+   "correct": true,
+   "p_gold": 0.410631,
+   "choice": "Interpretations"
+  },
+  "lb-16k/task": {
+   "correct": false,
+   "p_gold": 0.015265,
+   "choice": "As long as someone fulfills the content specified in the reward advertisement, the advertiser must fulfill their obligation."
+  },
+  "lbsuf-16k/task": {
+   "correct": false,
+   "p_gold": 0.012319,
+   "choice": "As long as someone fulfills the content specified in the reward advertisement, the advertiser must fulfill their obligation."
+  },
+  "lb-32k/task": {
+   "correct": true,
+   "p_gold": 0.958122,
+   "choice": "Because the one she love has already died. She does not care whoever to marry."
+  },
+  "ledgar-32k/needle0": {
+   "correct": true,
+   "p_gold": 0.973482,
+   "choice": "Participations"
+  },
+  "ledgar-32k/needle1": {
+   "correct": true,
+   "p_gold": 0.960156,
+   "choice": "Counterparts"
+  },
+  "lb-64k/task": {
+   "correct": false,
+   "p_gold": 0.219799,
+   "choice": "The problem with contemporary politics is cultural relativism"
+  },
+  "ledgar-64k/needle0": {
+   "correct": true,
+   "p_gold": 0.894215,
+   "choice": "Further Assurances"
+  },
+  "ledgar-64k/needle1": {
+   "correct": true,
+   "p_gold": 0.8669,
+   "choice": "Participations"
+  },
+  "lb-128k/task": {
+   "correct": true,
+   "p_gold": 0.415919,
+   "choice": "A user might be leading a company and looking for ways to enhance the work experience for employees."
+  },
+  "ledgar-128k/needle0": {
+   "correct": false,
+   "p_gold": 0.012736,
+   "choice": "Compliance With Laws"
+  },
+  "ledgar-128k/needle1": {
+   "correct": true,
+   "p_gold": 0.242345,
+   "choice": "Severability"
+  },
+  "mix-128k/needle0": {
+   "correct": true,
+   "p_gold": 0.915692,
+   "choice": "Confidentiality"
+  },
+  "mix-128k/needle1": {
+   "correct": false,
+   "p_gold": 0.096032,
+   "choice": "Base Salary"
+  }
+ },
+ "harness_crosscheck": {
+  "harness": "sysone_g2f_long_fp4",
+  "branches": 24,
+  "bit_identical": 24,
+  "max_abs_dlogit": 0.0
+ },
+ "parts_sha256": {
+  "candidates/sysone_g2f_long_fp4/long_eval/part-000.json": "64019e85922acd849fb9eaadbdccd79a1d39ea133c819eef2db5971f4e624069"
+ }
+}
