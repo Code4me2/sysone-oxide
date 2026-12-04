@@ -1768,6 +1768,99 @@ mod tests {
         assert!(plan.num_items() <= G4AttnPlan::max_items(b.num_tokens(), b.segments.len(), bm));
     }
 
+    /// Every query row's visible key rows as the plan and the kernels' predicate (`g4_attn`, `g4_attn1`:
+    /// `kp <= qlim && kp > qpos - window` over the item's prefix and suffix key ranges) define them.
+    fn plan_visible(b: &DecisionBatch, mask: G4Mask, bm: usize) -> Vec<Vec<usize>> {
+        let plan = G4AttnPlan::new(&b.segments, bm, mask);
+        let mut vis = vec![Vec::new(); b.num_tokens()];
+        for w in plan.work.chunks(G4_WORK_FIELDS) {
+            let [q0, n, qp0, a_row0, a_lo, a_hi, b_row0, b_lo, b_hi, _] = *w else { unreachable!() };
+            for i in 0..n {
+                let qp = qp0 + i;
+                for (row0, lo, hi) in [(a_row0, a_lo, a_hi), (b_row0, b_lo, b_hi)] {
+                    for kp in lo..hi {
+                        if (!mask.causal() || kp <= qp) && kp > qp - mask.window() {
+                            vis[(q0 + i) as usize].push((row0 + kp) as usize);
+                        }
+                    }
+                }
+            }
+        }
+        vis.iter_mut().for_each(|v| v.sort_unstable());
+        vis
+    }
+
+    /// The sliding-window edge, pinned at groundhog-1's window (config `sliding_window` = 1024) independently of
+    /// any gate: L1-long's diagnostic with a window of 1,025 (off by one) passes the fp4-mode `[groundhog_long]`
+    /// gates (docs/L1-long.md), so the edge is checked structurally here. The definition is transformers 5.17's
+    /// `sliding_window_causal_mask_function` = `sliding_window_overlay` (`kv_idx > q_idx - sliding_window`) AND
+    /// `causal_mask_function` (`kv_idx <= q_idx`), on positions; a suffix sees its own request's prefix and its own
+    /// suffix (qev's sliding cache keeps the last W - 1 prefix keys). For every query row of a packed batch with
+    /// long prefixes and suffixes (prefix 3,000 with a 1,300-token suffix, prefixes of W - 1, W and W + 1), the key
+    /// at q - 1023 is visible and the keys at q - 1024 and q - 1025 are not, wherever they fall: prefix -> prefix,
+    /// suffix -> prefix (including the cache's first key P - 1023) and suffix -> suffix.
+    #[test]
+    fn sliding_window_edge_is_pinned_at_1024() {
+        let cfg: crate::engine::gemma4::config::Gemma4Config =
+            serde_json::from_value(crate::engine::gemma4::config::tests::groundhog_json()).unwrap();
+        let w = cfg.text_config.sliding_window;
+        assert_eq!(w, 1024, "groundhog-1's sliding window");
+        let mask = G4Mask::Sliding(w);
+        assert_eq!((mask.window(), mask.causal()), (1024, true), "the kernels' window and causal arguments");
+        // transformers' mask function on positions
+        let tf = |q: i64, kv: i64| kv > q - w as i64 && kv <= q;
+        assert!(tf(5000, 5000 - 1023) && !tf(5000, 5000 - 1024) && !tf(5000, 5000 - 1025) && !tf(5000, 5001));
+
+        let mut b = DecisionBatch::default();
+        b.push_request(&[1; 3000], &[(&[2; 5], 2), (&[3; 1300], 2), (&[4; 1], 2)]).unwrap();
+        b.push_request(&[5; 1023], &[(&[6; 40], 2)]).unwrap();
+        b.push_request(&[7; 1024], &[(&[8; 3], 2), (&[9; 1030], 2)]).unwrap();
+        b.push_request(&[10; 1025], &[(&[11; 1], 2)]).unwrap();
+        // the engine's tiles for the sliding layers (head_dim 256, 16 query / 8 kv heads), both attention kernels
+        let bms = [G4AttnTiles::for_head_dim(256, 2).bm, G4Attn1Tiles::for_head_dim(256, 2).bm];
+        let pos = crate::kernels::attention::positions(&b.segments);
+        let seg_of = |row: usize| b.segments.iter().position(|s| (s.start as usize) <= row && row < s.end() as usize).unwrap();
+        for bm in bms {
+            check(&b, mask, bm);
+            let vis = plan_visible(&b, mask, bm);
+            // (prefix->prefix, suffix->prefix, suffix->suffix) edges seen, and the cache's first key P - 1023
+            let mut kinds = [0usize; 3];
+            let mut cache_first = 0;
+            for row in 0..b.num_tokens() {
+                let s = &b.segments[seg_of(row)];
+                let q = pos[row] as i64;
+                // the row of the request's key at position kp (None: no such key on this row's path)
+                let key_row = |kp: i64| -> Option<usize> {
+                    if kp < 0 {
+                        return None;
+                    }
+                    if s.is_prefix() {
+                        return Some(s.start as usize + kp as usize);
+                    }
+                    let p = &b.segments[s.parent as usize];
+                    if kp < p.len as i64 { Some(p.start as usize + kp as usize) } else { Some(s.start as usize + (kp - s.pos0 as i64) as usize) }
+                };
+                for d in [0i64, 1, 1022, 1023, 1024, 1025, 1026] {
+                    let Some(kr) = key_row(q - d) else { continue };
+                    let seen = vis[row].binary_search(&kr).is_ok();
+                    assert_eq!(seen, tf(q, q - d), "bm {bm}: row {row} (position {q}) key at q - {d}: plan says {seen}");
+                    assert_eq!(seen, d <= 1023, "bm {bm}: row {row}: the window edge");
+                    if d >= 1023 && d <= 1024 {
+                        let k_prefix = !s.is_prefix() && (q - d) < b.segments[s.parent as usize].len as i64;
+                        kinds[if s.is_prefix() { 0 } else if k_prefix { 1 } else { 2 }] += 1;
+                        if !s.is_prefix() && d == 1023 && q - d == b.segments[s.parent as usize].len as i64 - 1023 {
+                            cache_first += 1;
+                        }
+                    }
+                }
+                // and nothing beyond: the row sees exactly min(q + 1, 1024) keys of its own path
+                assert_eq!(vis[row].len() as i64, (q + 1).min(1024), "bm {bm}: row {row} (position {q}): key count");
+            }
+            assert!(kinds.iter().all(|&k| k > 100), "bm {bm}: edges exercised {kinds:?}");
+            assert!(cache_first >= 4, "bm {bm}: suffix rows whose window starts at the cache's first key: {cache_first}");
+        }
+    }
+
     #[test]
     fn plans_implement_the_masks() {
         let mut b = DecisionBatch::default();

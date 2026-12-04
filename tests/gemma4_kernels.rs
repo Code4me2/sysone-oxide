@@ -915,6 +915,90 @@ fn attention_branch_alone_is_bit_identical() {
     }
 }
 
+/// The sliding-window edge in the kernels themselves, at groundhog-1's window of 1,024 (L1-long: a window of 1,025
+/// passes the fp4-mode `[groundhog_long]` gates, so the edge is pinned structurally; the plan side is
+/// `kernels::gemma4::tests::sliding_window_edge_is_pinned_at_1024`). With q = 0 every visible key gets the same
+/// weight, and v[k] is the one-hot of `position(k) mod 256` over the 256 head dims, so each output row is the
+/// histogram of its visible key positions mod 256 divided by their count. transformers' definition (key kept iff
+/// `q - 1024 < k <= q`, on the request's own prefix and suffix) gives exactly 4/1024 in every dim once q >= 1023;
+/// one key too many (window 1,025) puts 5/1025 in one dim, one too few 3/1023: 25% off, far above bf16 rounding.
+/// Checked for `g4_attn` (the engine's kernel) and `g4_attn1` (reference blocks and the fast 32-key blocks), packed,
+/// across prefix/suffix boundaries (prefix 2,100 with a 1,100-token suffix, prefixes of W - 1 and W + 1).
+#[test]
+fn sliding_window_edge_in_the_kernels() {
+    let s = stream();
+    let (hq, hk, d, w) = (16usize, 8usize, 256usize, 1024usize);
+    let mask = G4Mask::Sliding(w);
+    let mut b = DecisionBatch::default();
+    b.push_request(&[1; 2100], &[(&[2; 5], 2), (&[3; 1100], 2), (&[4; 1], 2)]).unwrap();
+    b.push_request(&[5; 1023], &[(&[6; 40], 2)]).unwrap();
+    b.push_request(&[7; 1025], &[(&[8; 2], 2), (&[9; 1030], 2)]).unwrap();
+    let t = b.num_tokens();
+    // positions and the key rows each query row may see (its prefix and its own suffix), transformers' predicate
+    let seg_of = |row: usize| b.segments.iter().position(|x| (x.start as usize) <= row && row < x.end() as usize).unwrap();
+    let pos: Vec<i64> = (0..t).map(|r| { let x = &b.segments[seg_of(r)]; (x.pos0 + (r as u32 - x.start)) as i64 }).collect();
+    let mut want = vec![0f32; t * d];
+    for row in 0..t {
+        let sq = seg_of(row);
+        let q = pos[row];
+        let mut hist = vec![0u32; d];
+        let mut n = 0u32;
+        for krow in 0..t {
+            let ks = seg_of(krow);
+            let path = ks == sq || (!b.segments[sq].is_prefix() && ks == b.segments[sq].parent as usize);
+            let kv = pos[krow];
+            if path && kv > q - w as i64 && kv <= q {
+                hist[(kv as usize) % d] += 1;
+                n += 1;
+            }
+        }
+        assert_eq!(n as i64, (q + 1).min(w as i64), "row {row}");
+        for j in 0..d {
+            want[row * d + j] = hist[j] as f32 / n as f32;
+        }
+    }
+    let qd = up_bf(&vec![0.0; t * hq * d], &[t, hq * d]);
+    let mut rng = Rng(41);
+    let kd = up_bf(&(0..t * hk * d).map(|_| bf(rng.normal() * 0.25)).collect::<Vec<_>>(), &[t, hk * d]);
+    let v: Vec<f32> = (0..t * hk * d).map(|i| ((i % d) == (pos[i / (hk * d)] as usize) % d) as u32 as f32).collect();
+    let vd = up_bf(&v, &[t, hk * d]);
+    let check = |name: &str, got: &[f32]| {
+        let mut bad = 0usize;
+        for row in 0..t {
+            for h in 0..hq {
+                for j in 0..d {
+                    let (g, x) = (got[(row * hq + h) * d + j], want[row * d + j]);
+                    if (g - x).abs() > x * 2f32.powi(-8) + 1e-7 {
+                        if bad < 5 {
+                            println!("{name}: row {row} (position {}) head {h} dim {j}: {g} vs {x}", pos[row]);
+                        }
+                        bad += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(bad, 0, "{name}: the window edge differs from transformers' (q - 1024 < k <= q)");
+        let full = (0..t).filter(|&r| pos[r] >= 1023).count();
+        println!("{name}: window edge exact on all {t} rows ({full} with a full 1,024-key window)");
+    };
+    // g4_attn (the engine's default kernel)
+    let tiles = G4AttnTiles::for_head_dim(d, hq / hk);
+    let mut plan = G4AttnPlan::new(&b.segments, tiles.bm, mask);
+    let items = G4AttnPlan::max_items(t, b.segments.len(), tiles.bm);
+    plan.pad_to(items);
+    let o = zeros::<bf16>(&[t, hq * d]);
+    let work = up(plan.work.clone(), &[plan.work.len()]);
+    let args = G4AttnArgs { out: o.device_pointer(), q: qd.device_pointer(), k: kd.device_pointer(), v: vd.device_pointer(),
+                            work: work.device_pointer(), num_items: items, heads: hq, kv_heads: hk, head_dim: d,
+                            scale: 1.0, causal: mask.causal(), window: mask.window() };
+    unsafe { gk::g4_attn(args, tiles).unwrap().sync_on(&s).unwrap() };
+    check("g4_attn", &host_bf(&o));
+    // g4_attn1: the reference's key blocks, and the fast numerics' 32-key blocks
+    let t1 = G4Attn1Tiles::for_head_dim(d, hq / hk);
+    check("g4_attn1 (reference blocks)", &host_bf(&run_attn1(&b, &qd, &kd, &vd, hq, hk, d, mask, t1, 0)));
+    check("g4_attn1 (fast, 32-key blocks)", &host_bf(&run_attn1_fast(&b, &qd, &kd, &vd, hq, hk, d, mask, t1, 32)));
+}
+
 /// The NVFP4 GEMM on the tile shapes the Gemma 4 projections need (BN = 64 for N or split not a multiple of 128,
 /// BK = 64 for K = 704 / 2112), against the QDQ product (bf16-rounded dequantized operands, f32 sums). Tolerance:
 /// one bf16 ulp plus 2^-8 of Σ|x·w| (the QDQ operands are each within 2^-9 of the exact values the kernel multiplies).

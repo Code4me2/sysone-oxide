@@ -52,5 +52,23 @@
    "bytes": 1291113,
    "sha256": "d5473aaab3b9ecddf670b905fd957ff3656c55d47b15d8ccc9fdc8814b013ebd"
   }
+ },
+ "sysone_g2e_fp4": {
+  "candidates/sysone_g2e_fp4/eval/part-000.json": {
+   "bytes": 1291229,
+   "sha256": "96f8e3f509f56e3d426b04b01cbb48e3972a760329390f3ac23659b4decdbd4d"
+  }
+ },
+ "sysone_g2e_fp4_default": {
+  "candidates/sysone_g2e_fp4_default/eval/part-000.json": {
+   "bytes": 1291230,
+   "sha256": "3a473fe7c51ebed07685b5e4e9e8d49431720ec23b3ad3ba91c1aeaa96b5daac"
+  }
+ },
+ "sysone_g2e_qdq": {
+  "candidates/sysone_g2e_qdq/eval/part-000.json": {
+   "bytes": 1291124,
+   "sha256": "318e58fa2b919f17b310fd2186a599a3926e8f7daf3954221cf8267979ddc6d8"
+  }
  }
 }

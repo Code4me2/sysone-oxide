@@ -1,0 +1,415 @@
+{
+ "limits": {
+  "disagree": 0.0625,
+  "dp_mean": 0.00358987,
+  "dp_p99": 0.0952396,
+  "acc_drop": 0.0761719,
+  "brier_rise": 0.0538272,
+  "disagree_margin": 0.0
+ },
+ "paths": [
+  "bf_eval_perq",
+  "bf_eval_perq_bN",
+  "bf_eval_batched",
+  "bf_eval_sequential"
+ ],
+ "numerics": "fp4",
+ "binding": true,
+ "summaries": {
+  "bf_eval_perq": {
+   "records": 256,
+   "overall": {
+    "n": 256,
+    "correct": 226,
+    "accuracy": 0.8828125,
+    "ci95": [
+     0.84375,
+     0.921875
+    ],
+    "brier": 0.17974849662701953,
+    "ece": 0.03243398828125003
+   },
+   "banking77": {
+    "n": 128,
+    "correct": 118,
+    "accuracy": 0.921875,
+    "ci95": [
+     0.875,
+     0.96875
+    ],
+    "brier": 0.11337615311049999,
+    "ece": 0.026761164062499912
+   },
+   "ledgar": {
+    "n": 128,
+    "correct": 108,
+    "accuracy": 0.84375,
+    "ci95": [
+     0.78125,
+     0.90625
+    ],
+    "brier": 0.24612084014353905,
+    "ece": 0.07931112500000004
+   }
+  },
+  "bf_eval_perq_bN": {
+   "records": 256,
+   "overall": {
+    "n": 256,
+    "correct": 224,
+    "accuracy": 0.875,
+    "ci95": [
+     0.83203125,
+     0.9140625
+    ],
+    "brier": 0.18418280919672655,
+    "ece": 0.04372742968750004
+   },
+   "banking77": {
+    "n": 128,
+    "correct": 117,
+    "accuracy": 0.9140625,
+    "ci95": [
+     0.859375,
+     0.9609375
+    ],
+    "brier": 0.11752327623835156,
+    "ece": 0.0292432734375
+   },
+   "ledgar": {
+    "n": 128,
+    "correct": 107,
+    "accuracy": 0.8359375,
+    "ci95": [
+     0.7734375,
+     0.8984375
+    ],
+    "brier": 0.25084234215510154,
+    "ece": 0.10276191406250004
+   }
+  },
+  "bf_eval_batched": {
+   "records": 256,
+   "overall": {
+    "n": 256,
+    "correct": 224,
+    "accuracy": 0.875,
+    "ci95": [
+     0.83203125,
+     0.9140625
+    ],
+    "brier": 0.181091444732875,
+    "ece": 0.044542316406249956
+   },
+   "banking77": {
+    "n": 128,
+    "correct": 118,
+    "accuracy": 0.921875,
+    "ci95": [
+     0.875,
+     0.9609375
+    ],
+    "brier": 0.11428704341433595,
+    "ece": 0.03490692968750003
+   },
+   "ledgar": {
+    "n": 128,
+    "correct": 106,
+    "accuracy": 0.828125,
+    "ci95": [
+     0.7578125,
+     0.890625
+    ],
+    "brier": 0.24789584605141407,
+    "ece": 0.08057181250000005
+   }
+  },
+  "bf_eval_sequential": {
+   "records": 256,
+   "overall": {
+    "n": 256,
+    "correct": 225,
+    "accuracy": 0.87890625,
+    "ci95": [
+     0.8359375,
+     0.91796875
+    ],
+    "brier": 0.17673853944695703,
+    "ece": 0.03195366406250003
+   },
+   "banking77": {
+    "n": 128,
+    "correct": 118,
+    "accuracy": 0.921875,
+    "ci95": [
+     0.875,
+     0.9609375
+    ],
+    "brier": 0.11023881972139063,
+    "ece": 0.01657042187499998
+   },
+   "ledgar": {
+    "n": 128,
+    "correct": 107,
+    "accuracy": 0.8359375,
+    "ci95": [
+     0.7734375,
+     0.8984375
+    ],
+    "brier": 0.24323825917252342,
+    "ece": 0.07217468750000008
+   }
+  },
+  "sysone_g2e_fp4_default": {
+   "records": 256,
+   "overall": {
+    "n": 256,
+    "correct": 223,
+    "accuracy": 0.87109375,
+    "ci95": [
+     0.828125,
+     0.91015625
+    ],
+    "brier": 0.1885275652460039,
+    "ece": 0.044600562499999996
+   },
+   "banking77": {
+    "n": 128,
+    "correct": 114,
+    "accuracy": 0.890625,
+    "ci95": [
+     0.8359375,
+     0.9375
+    ],
+    "brier": 0.13594164563471092,
+    "ece": 0.050615578125000026
+   },
+   "ledgar": {
+    "n": 128,
+    "correct": 109,
+    "accuracy": 0.8515625,
+    "ci95": [
+     0.7890625,
+     0.90625
+    ],
+    "brier": 0.24111348485729686,
+    "ece": 0.08033529687500009
+   }
+  }
+ },
+ "pass": true,
+ "checks": [
+  {
+   "ref": "bf_eval_perq",
+   "metric": "disagree",
+   "value": 0.032552083333333336,
+   "limit": 0.0625,
+   "pass": true
+  },
+  {
+   "ref": "bf_eval_perq",
+   "metric": "dp_mean",
+   "value": 0.0022585039271390377,
+   "limit": 0.00358987,
+   "pass": true
+  },
+  {
+   "ref": "bf_eval_perq",
+   "metric": "dp_p99",
+   "value": 0.06003499999999995,
+   "limit": 0.0952396,
+   "pass": true
+  },
+  {
+   "ref": "bf_eval_perq",
+   "metric": "acc_ci_lo",
+   "value": -0.03515625,
+   "limit": -0.0761719,
+   "pass": true
+  },
+  {
+   "ref": "bf_eval_perq",
+   "metric": "brier_ci_hi",
+   "value": 0.025661428766863278,
+   "limit": 0.0538272,
+   "pass": true
+  },
+  {
+   "ref": "bf_eval_perq",
+   "metric": "info",
+   "value": {
+    "records": 256,
+    "agreement_labeled": 0.95703125,
+    "disagree_all_count": 25,
+    "dp_max": 0.48532000000000003,
+    "acc_diff": -0.01171875,
+    "acc_diff_ci95": [
+     -0.03515625,
+     0.01171875
+    ],
+    "gains": 3,
+    "losses": 6,
+    "brier_diff": 0.008779068618984375
+   }
+  },
+  {
+   "ref": "bf_eval_perq_bN",
+   "metric": "disagree",
+   "value": 0.033854166666666664,
+   "limit": 0.0625,
+   "pass": true
+  },
+  {
+   "ref": "bf_eval_perq_bN",
+   "metric": "dp_mean",
+   "value": 0.002254272810828877,
+   "limit": 0.00358987,
+   "pass": true
+  },
+  {
+   "ref": "bf_eval_perq_bN",
+   "metric": "dp_p99",
+   "value": 0.05790699999999993,
+   "limit": 0.0952396,
+   "pass": true
+  },
+  {
+   "ref": "bf_eval_perq_bN",
+   "metric": "acc_ci_lo",
+   "value": -0.02734375,
+   "limit": -0.0761719,
+   "pass": true
+  },
+  {
+   "ref": "bf_eval_perq_bN",
+   "metric": "brier_ci_hi",
+   "value": 0.02142466212760156,
+   "limit": 0.0538272,
+   "pass": true
+  },
+  {
+   "ref": "bf_eval_perq_bN",
+   "metric": "info",
+   "value": {
+    "records": 256,
+    "agreement_labeled": 0.95703125,
+    "disagree_all_count": 26,
+    "dp_max": 0.455568,
+    "acc_diff": -0.00390625,
+    "acc_diff_ci95": [
+     -0.02734375,
+     0.01953125
+    ],
+    "gains": 4,
+    "losses": 5,
+    "brier_diff": 0.004344756049277341
+   }
+  },
+  {
+   "ref": "bf_eval_batched",
+   "metric": "disagree",
+   "value": 0.03515625,
+   "limit": 0.0625,
+   "pass": true
+  },
+  {
+   "ref": "bf_eval_batched",
+   "metric": "dp_mean",
+   "value": 0.0022421391627673796,
+   "limit": 0.00358987,
+   "pass": true
+  },
+  {
+   "ref": "bf_eval_batched",
+   "metric": "dp_p99",
+   "value": 0.05949300000000002,
+   "limit": 0.0952396,
+   "pass": true
+  },
+  {
+   "ref": "bf_eval_batched",
+   "metric": "acc_ci_lo",
+   "value": -0.03125,
+   "limit": -0.0761719,
+   "pass": true
+  },
+  {
+   "ref": "bf_eval_batched",
+   "metric": "brier_ci_hi",
+   "value": 0.024126481030664056,
+   "limit": 0.0538272,
+   "pass": true
+  },
+  {
+   "ref": "bf_eval_batched",
+   "metric": "info",
+   "value": {
+    "records": 256,
+    "agreement_labeled": 0.94921875,
+    "disagree_all_count": 27,
+    "dp_max": 0.469319,
+    "acc_diff": -0.00390625,
+    "acc_diff_ci95": [
+     -0.03125,
+     0.01953125
+    ],
+    "gains": 5,
+    "losses": 6,
+    "brier_diff": 0.007436120513128901
+   }
+  },
+  {
+   "ref": "bf_eval_sequential",
+   "metric": "disagree",
+   "value": 0.037760416666666664,
+   "limit": 0.0625,
+   "pass": true
+  },
+  {
+   "ref": "bf_eval_sequential",
+   "metric": "dp_mean",
+   "value": 0.002242945939171123,
+   "limit": 0.00358987,
+   "pass": true
+  },
+  {
+   "ref": "bf_eval_sequential",
+   "metric": "dp_p99",
+   "value": 0.05884299999999998,
+   "limit": 0.0952396,
+   "pass": true
+  },
+  {
+   "ref": "bf_eval_sequential",
+   "metric": "acc_ci_lo",
+   "value": -0.03125,
+   "limit": -0.0761719,
+   "pass": true
+  },
+  {
+   "ref": "bf_eval_sequential",
+   "metric": "brier_ci_hi",
+   "value": 0.028752346312390622,
+   "limit": 0.0538272,
+   "pass": true
+  },
+  {
+   "ref": "bf_eval_sequential",
+   "metric": "info",
+   "value": {
+    "records": 256,
+    "agreement_labeled": 0.94921875,
+    "disagree_all_count": 29,
+    "dp_max": 0.48600699999999997,
+    "acc_diff": -0.0078125,
+    "acc_diff_ci95": [
+     -0.03125,
+     0.015625
+    ],
+    "gains": 4,
+    "losses": 6,
+    "brier_diff": 0.011789025799046872
+   }
+  }
+ ]
+}
