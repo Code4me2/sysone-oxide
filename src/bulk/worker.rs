@@ -183,6 +183,29 @@ fn hello(e: &dyn DecisionEngine, device: String, arch: String, mem: u64, tput: T
     }
 }
 
+/// The bucket ladder of a GPU worker: gemma4 under its long-context profile uses the server's long ladder (1.5×
+/// steps above 32k, so a 132k job pads to 196,608, not 262,144), merged with the fine ladder when asked; everything
+/// else (elephant, gemma4 under qev's limits) the power-of-two `ladder`, as before.
+pub fn gpu_buckets(model_type: &str, max: usize, fine: bool) -> Result<Vec<usize>> {
+    Ok(buckets_for(model_type == "gemma4" && crate::engine::gemma4::config::long_context()?, max, fine))
+}
+
+/// [`gpu_buckets`] once the profile is known (`long`: gemma4's long-context profile). `max` is always the top.
+pub fn buckets_for(long: bool, max: usize, fine: bool) -> Vec<usize> {
+    if !long {
+        return ladder(max, fine);
+    }
+    let mut b = crate::engine::gemma4::config::long_buckets_up_to(max);
+    b.retain(|&t| t < max);
+    if fine {
+        b.extend(ladder(max, true));
+    }
+    b.push(max);
+    b.sort_unstable();
+    b.dedup();
+    b
+}
+
 fn build_gpu(spec: &EngineSpec, t0: Instant) -> Result<(Box<dyn DecisionEngine>, Hello)> {
     use crate::engine::gpu::{EngineOptions, load_gpu_engine, parse_gdn_backend, parse_weight_format};
     use crate::engine::platform::{PlatformProfile, require_idle_gpu};
@@ -191,8 +214,9 @@ fn build_gpu(spec: &EngineSpec, t0: Instant) -> Result<(Box<dyn DecisionEngine>,
     }
     let profiles = spec.profiles.iter().map(|p| PlatformProfile::load(p)).collect::<Result<Vec<_>>>()?;
     let max = spec.max_step_tokens.unwrap_or(DEFAULT_MAX_STEP);
+    let (model_type, _) = crate::engine::config::checkpoint_profile(&spec.model)?;
     let opts = EngineOptions {
-        buckets: ladder(max, spec.fine_ladder),
+        buckets: gpu_buckets(&model_type, max, spec.fine_ladder)?,
         cuda_graphs: spec.cuda_graphs,
         max_prefixes: spec.max_prefixes,
         gdn_backend: parse_gdn_backend(&spec.gdn_backend)?,
@@ -432,4 +456,23 @@ pub fn command(exe: &std::path::Path, gpu_sh: Option<&std::path::Path>, gpu: Opt
     };
     c.arg("bulk").arg("worker").arg("--spec").arg(json);
     Ok(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Bulk GPU workers follow gemma4's long-context ladder (a 132k job pads to 196,608, not 262,144); elephant and
+    /// gemma4 under qev's limits keep the power-of-two ladder.
+    #[test]
+    fn long_profile_workers_use_the_long_ladder() {
+        assert_eq!(buckets_for(false, 32768, false), ladder(32768, false));
+        assert_eq!(buckets_for(false, 262_144, true), ladder(262_144, true));
+        let b = buckets_for(true, 262_144, false);
+        assert_eq!(b[b.len() - 4..], [98304, 131072, 196608, 262144]);
+        assert!(b.iter().any(|&t| t >= 132_000 && t < 262_144));
+        let f = buckets_for(true, 262_144, true);
+        assert!(f.contains(&384) && f.contains(&196_608) && f.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(*buckets_for(true, 100_000, false).last().unwrap(), 100_000, "max is always the top");
+    }
 }

@@ -208,6 +208,14 @@ fn check_gpus(gpus: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// gemma4's default largest bucket for bulk: at least [`DEFAULT_MAX_STEP`] and at least the largest request the
+/// limits admit (requests are never split, so a smaller step would accept a job at the frontend and then drop it as
+/// fitting no worker). Under groundhog-1's long-context profile that is 262,144; the memory check still applies.
+/// Elephant keeps [`DEFAULT_MAX_STEP`] (`None`).
+fn default_gemma4_step(model_type: &str, engine: &EngineKind, limits: &Limits) -> Option<usize> {
+    (model_type == "gemma4" && *engine != EngineKind::Mock).then(|| DEFAULT_MAX_STEP.max(limits.max_request_tokens))
+}
+
 /// Worker names: `<prefix><gpu>`, with `.k` added for a GPU listed more than once.
 fn gpu_name(prefix: &str, gpus: &[String], k: usize) -> String {
     let g = &gpus[k];
@@ -254,7 +262,7 @@ pub fn run_main(argv: &[String]) -> Result<i32> {
         },
         model: a.model.canonicalize()?,
         slot_ids: frontend.slot_ids.clone(),
-        max_step_tokens: a.max_step_tokens,
+        max_step_tokens: a.max_step_tokens.or_else(|| default_gemma4_step(&model_type, &a.engine, &limits)),
         fine_ladder: a.fine_ladder,
         memory_fraction: a.memory_fraction,
         max_prefixes: a.max_prefixes,

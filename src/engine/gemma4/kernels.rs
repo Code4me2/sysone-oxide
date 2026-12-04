@@ -148,17 +148,25 @@ impl AttnKernel {
 
     /// `$SYSONE_G4_ATTN` (`reference`, `reference1` or `fast`; `$SYSONE_G4_ATTN_BN` sets the fast key block); default
     /// `reference` in both NVFP4 modes.
+    /// `$SYSONE_G4_ATTN_BN` is read (and checked) only for `fast`, the one kernel that uses it.
     pub fn from_env(_numerics: Nvfp4Numerics) -> Result<Self> {
-        let bn = match std::env::var("SYSONE_G4_ATTN_BN").as_deref() {
-            Err(_) | Ok("") => FAST_ATTN_BLOCK,
-            Ok(v) => v.parse().with_context(|| format!("SYSONE_G4_ATTN_BN={v:?}"))?,
-        };
-        ensure!(bn.is_power_of_two() && (16..=128).contains(&bn), "SYSONE_G4_ATTN_BN={bn}: 16, 32, 64 or 128");
-        match std::env::var("SYSONE_G4_ATTN").as_deref() {
-            Err(_) | Ok("") | Ok("reference") => Ok(Self::Reference),
-            Ok("reference1") => Ok(Self::ReferenceSinglePass),
-            Ok("fast") => Ok(Self::Fast(bn)),
-            Ok(other) => bail!("SYSONE_G4_ATTN={other:?}: expected reference, reference1 or fast"),
+        Self::parse(std::env::var("SYSONE_G4_ATTN").ok().as_deref(), std::env::var("SYSONE_G4_ATTN_BN").ok().as_deref())
+    }
+
+    /// [`AttnKernel::from_env`] for given `SYSONE_G4_ATTN` and `SYSONE_G4_ATTN_BN` values.
+    pub fn parse(kernel: Option<&str>, bn: Option<&str>) -> Result<Self> {
+        match kernel {
+            None | Some("") | Some("reference") => Ok(Self::Reference),
+            Some("reference1") => Ok(Self::ReferenceSinglePass),
+            Some("fast") => {
+                let bn = match bn {
+                    None | Some("") => FAST_ATTN_BLOCK,
+                    Some(v) => v.parse().with_context(|| format!("SYSONE_G4_ATTN_BN={v:?}"))?,
+                };
+                ensure!(bn.is_power_of_two() && (16..=128).contains(&bn), "SYSONE_G4_ATTN_BN={bn}: 16, 32, 64 or 128");
+                Ok(Self::Fast(bn))
+            }
+            Some(other) => bail!("SYSONE_G4_ATTN={other:?}: expected reference, reference1 or fast"),
         }
     }
 }
@@ -590,9 +598,9 @@ impl G4Kernels {
             sliding_tiles: G4AttnTiles::for_head_dim(sg.head_dim, sg.heads / sg.kv_heads),
             full_tiles: G4AttnTiles::for_head_dim(fg.head_dim, fg.heads / fg.kv_heads),
             sliding_tiles1: G4Attn1Tiles::for_head_dim(sg.head_dim, sg.heads / sg.kv_heads)
-                .with_env("SYSONE_G4_ATTN_TILES_SLIDING"),
+                .with_env("SYSONE_G4_ATTN_TILES_SLIDING")?,
             full_tiles1: G4Attn1Tiles::for_head_dim(fg.head_dim, fg.heads / fg.kv_heads)
-                .with_env("SYSONE_G4_ATTN_TILES_FULL"),
+                .with_env("SYSONE_G4_ATTN_TILES_FULL")?,
             moe: Mutex::new(MoeScratch::new(stream, host_tokens * t.top_k_experts, t.hidden_size, t.moe_intermediate_size)?),
             grouped,
             real_tokens: AtomicUsize::new(0),
@@ -1186,5 +1194,22 @@ impl Kernels for G4Kernels {
             },
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `SYSONE_G4_ATTN_BN` matters (and is checked) only for the fast kernel.
+    #[test]
+    fn attn_kernel_choice() {
+        assert_eq!(AttnKernel::parse(None, None).unwrap(), AttnKernel::Reference);
+        assert_eq!(AttnKernel::parse(None, Some("garbage")).unwrap(), AttnKernel::Reference);
+        assert_eq!(AttnKernel::parse(Some("reference1"), Some("7")).unwrap(), AttnKernel::ReferenceSinglePass);
+        assert_eq!(AttnKernel::parse(Some("fast"), None).unwrap(), AttnKernel::Fast(FAST_ATTN_BLOCK));
+        assert_eq!(AttnKernel::parse(Some("fast"), Some("32")).unwrap(), AttnKernel::Fast(32));
+        assert!(AttnKernel::parse(Some("fast"), Some("7")).is_err() && AttnKernel::parse(Some("fast"), Some("x")).is_err());
+        assert!(AttnKernel::parse(Some("other"), None).is_err());
     }
 }

@@ -26,7 +26,7 @@
 pub mod moe;
 
 use crate::contract::Segment;
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use cuda_async::device_buffer::DevicePointer;
 use cutile::cuda_core::{f4e2m1fnx2, f8e4m3fn};
 use cutile::half::bf16;
@@ -1414,14 +1414,26 @@ impl G4Attn1Tiles {
         }
     }
 
-    /// `$SYSONE_G4_ATTN_TILES` = `bm,d_split,warps[,latency]` overrides (tuning only).
-    pub fn with_env(self, var: &str) -> Self {
-        let Ok(v) = std::env::var(var) else { return self };
-        let f: Vec<usize> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    /// `$SYSONE_G4_ATTN_TILES` = `bm,d_split,warps[,latency]` overrides (tuning only); a malformed value is an error,
+    /// not silently ignored. Unset or empty: `self`.
+    pub fn with_env(self, var: &str) -> Result<Self> {
+        match std::env::var(var) {
+            Err(_) => Ok(self),
+            Ok(v) => self.with_override(&v).with_context(|| format!("{var}={v:?}")),
+        }
+    }
+
+    /// [`G4Attn1Tiles::with_env`] for a given value.
+    pub fn with_override(self, v: &str) -> Result<Self> {
+        if v.trim().is_empty() {
+            return Ok(self);
+        }
+        let f = v.split(',').map(|x| x.trim().parse::<usize>()).collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| anyhow::anyhow!("expected bm,d_split,warps[,latency]: {e}"))?;
         match f.as_slice() {
-            [bm, ds, w] => G4Attn1Tiles { bm: *bm, d_split: *ds, warps: *w, ..self },
-            [bm, ds, w, l] => G4Attn1Tiles { bm: *bm, d_split: *ds, warps: *w, latency: *l },
-            _ => self,
+            [bm, ds, w] => Ok(G4Attn1Tiles { bm: *bm, d_split: *ds, warps: *w, ..self }),
+            [bm, ds, w, l] => Ok(G4Attn1Tiles { bm: *bm, d_split: *ds, warps: *w, latency: *l }),
+            _ => bail!("expected bm,d_split,warps[,latency] (3 or 4 numbers), got {}", f.len()),
         }
     }
 }
@@ -1799,6 +1811,17 @@ mod tests {
     /// long prefixes and suffixes (prefix 3,000 with a 1,300-token suffix, prefixes of W - 1, W and W + 1), the key
     /// at q - 1023 is visible and the keys at q - 1024 and q - 1025 are not, wherever they fall: prefix -> prefix,
     /// suffix -> prefix (including the cache's first key P - 1023) and suffix -> suffix.
+    /// A malformed tiles override is an error, not silently the default.
+    #[test]
+    fn attn1_tiles_override_is_checked() {
+        let base = G4Attn1Tiles::for_head_dim(256, 2);
+        assert_eq!(base.with_override("").unwrap(), base);
+        assert_eq!(base.with_override("8,1,8").unwrap(), G4Attn1Tiles { bm: 8, d_split: 1, warps: 8, ..base });
+        assert_eq!(base.with_override("8, 2, 4, 3").unwrap(), G4Attn1Tiles { bm: 8, d_split: 2, warps: 4, latency: 3 });
+        assert!(base.with_override("8,1").is_err() && base.with_override("8,x,4").is_err());
+        assert!(base.with_override("1,2,3,4,5").is_err());
+    }
+
     #[test]
     fn sliding_window_edge_is_pinned_at_1024() {
         let cfg: crate::engine::gemma4::config::Gemma4Config =

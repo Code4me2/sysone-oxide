@@ -382,6 +382,22 @@ impl Gemma4Config {
         self.geom(self.text_config.layer_types[layer])
     }
 
+    /// The most tokens one engine step (bucket) may hold. The attention kernels (`g4_attn`, `g4_attn1`) address the
+    /// query and output rows with 32-bit offsets `row · heads · head_dim (+ column)`, so every element index of a
+    /// `[tokens, heads · head_dim]` buffer must fit in an i32: `tokens · q_cols <= 2^31`. groundhog-1's full layers
+    /// (16 heads × 512) give 262,144, the long-context profile's largest bucket. The MoE runs in chunks
+    /// (`SYSONE_G4_MOE_CHUNK`) and the other per-token buffers are narrower, so attention is the binding bound.
+    pub fn max_step_tokens(&self) -> usize {
+        let widest = [G4LayerType::SlidingAttention, G4LayerType::FullAttention]
+            .into_iter()
+            .map(|ty| { let g = self.geom(ty); g.q_cols().max(g.kv_cols()) })
+            .chain([2 * self.text_config.intermediate_size, self.text_config.hidden_size])
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        (1usize << 31) / widest
+    }
+
     /// `inv_freq` (`[head_dim / 2]`, f32) of a layer type's RoPE, as transformers computes it: `default` is
     /// `1 / θ^(2i/d)` over every pair; `proportional` keeps `int(factor · d / 2)` such frequencies (still with
     /// `2i/d` exponents) and zeros for the rest, so those dims pass through unrotated (cos = 1, sin = 0).
@@ -508,6 +524,19 @@ pub(crate) mod tests {
         assert_eq!(inv.iter().filter(|&&x| x != 0.0).count(), 64);
         assert_eq!(c.inv_freq(G4LayerType::SlidingAttention).len(), 128);
         assert_eq!(c.profile().unwrap().weights, WeightFormat::Nvfp4);
+    }
+
+    /// The step limit from the attention kernels' 32-bit offsets: full layers are 16 × 512 wide, so 262,144 tokens,
+    /// exactly the long-context profile's largest bucket; a larger ladder (e.g. `--token-budget 300000`, whose next
+    /// rung is 393,216) is refused by the engine at load instead of wrapping offsets.
+    #[test]
+    fn step_limit_covers_the_long_profile_and_no_more() {
+        let c: Gemma4Config = serde_json::from_value(groundhog_json()).unwrap();
+        assert_eq!(c.max_step_tokens(), 262_144);
+        let max = c.max_step_tokens();
+        assert!(max * c.layer_geom(5).q_cols() <= 1 << 31 && (max + 1) * c.layer_geom(5).q_cols() > 1 << 31);
+        assert_eq!(long_buckets_up_to(G4_LONG_REQUEST_TOKENS).last(), Some(&max));
+        assert!(*long_buckets_up_to(300_000).last().unwrap() > max, "a larger budget builds a bucket the engine refuses");
     }
 
     /// The long-context profile (131,072 per branch, 262,144 per request) is the default for the default `fp4`

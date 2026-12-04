@@ -923,7 +923,7 @@ fn attention_branch_alone_is_bit_identical() {
 /// `q - 1024 < k <= q`, on the request's own prefix and suffix) gives exactly 4/1024 in every dim once q >= 1023;
 /// one key too many (window 1,025) puts 5/1025 in one dim, one too few 3/1023: 25% off, far above bf16 rounding.
 /// Checked for `g4_attn` (the engine's kernel) and `g4_attn1` (reference blocks and the fast 32-key blocks), packed,
-/// across prefix/suffix boundaries (prefix 2,100 with a 1,100-token suffix, prefixes of W - 1 and W + 1).
+/// across prefix/suffix boundaries (prefix 2,100 with a 1,100-token suffix, prefixes of W - 1, W and W + 1).
 #[test]
 fn sliding_window_edge_in_the_kernels() {
     let s = stream();
@@ -933,6 +933,8 @@ fn sliding_window_edge_in_the_kernels() {
     b.push_request(&[1; 2100], &[(&[2; 5], 2), (&[3; 1100], 2), (&[4; 1], 2)]).unwrap();
     b.push_request(&[5; 1023], &[(&[6; 40], 2)]).unwrap();
     b.push_request(&[7; 1025], &[(&[8; 2], 2), (&[9; 1030], 2)]).unwrap();
+    // P = W: the prefix exactly fills the window; the cache origin starts moving (P - W + 1 = 1) here
+    b.push_request(&[10; 1024], &[(&[11; 3], 2), (&[12; 1027], 2)]).unwrap();
     let t = b.num_tokens();
     // positions and the key rows each query row may see (its prefix and its own suffix), transformers' predicate
     let seg_of = |row: usize| b.segments.iter().position(|x| (x.start as usize) <= row && row < x.end() as usize).unwrap();

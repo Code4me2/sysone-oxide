@@ -63,6 +63,11 @@ impl Gemma4Engine {
         ensure!(format == WeightFormat::Nvfp4, "gemma4: only the NVFP4 checkpoint is supported");
         ensure!(!slot_ids.is_empty() && slot_ids.len() <= MAX_SLOTS, "{} slot ids", slot_ids.len());
         ensure!(!opts.buckets.is_empty(), "no buckets");
+        let biggest = opts.buckets.iter().copied().max().unwrap_or(0);
+        ensure!(biggest <= cfg.max_step_tokens(),
+                "gemma4: a {biggest}-token bucket exceeds the engine's {}-token step limit (32-bit attention offsets: \
+                 tokens x heads x head_dim must stay within 2^31); lower --token-budget, --max-step-tokens or \
+                 --max-request-tokens", cfg.max_step_tokens());
         ensure!(!opts.taps.answer_rows && opts.debug_permute_hidden.is_none(),
                 "gemma4: only per-layer (sublayer) and final-norm taps are supported");
         let ctx = Context::new(0)?;
