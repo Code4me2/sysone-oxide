@@ -21,12 +21,15 @@ use std::path::Path;
 pub const G4_LONG_BRANCH_TOKENS: usize = 131_072;
 /// Longest request of the long-context profile: twice the branch limit, as qev's defaults (32,768 / 65,536), so a
 /// maximal branch can carry more questions; the engine's largest bucket is then 262,144 tokens (docs/G2.md: memory
-/// and step time at that bucket, and why not more).
+/// and step time at that bucket, and why not more). The L1 long set needs 163,849 (`mix-128k`: a 97,689-token state
+/// with two 33,080-token questions); its gates ran in packed steps of up to 261,567 tokens in this bucket.
 pub const G4_LONG_REQUEST_TOKENS: usize = 262_144;
-/// Whether the default profile is the long-context one. **Off** until the long-context reference gates
-/// (`[groundhog_long]`, workstream L1) pass; the evaluation step turns it on. Until then `SYSONE_G4_PROFILE=long`
-/// selects it explicitly (benchmarks, and the evaluation against those gates).
-pub const G4_LONG_CONTEXT_DEFAULT: bool = false;
+/// Whether the long-context profile is the default. **On** since the G2 evaluation (docs/G2.md, "Evaluation against
+/// `[groundhog_long]`"), for the numerics whose long-context gates pass: the default native-FP4 numerics (`fp4`)
+/// pass every `[groundhog_long]` gate that binds for them. The `qdq` numerics fail one binding gate (the per-row
+/// maximum at layers 4 and 5 on 1 of 7,913 sampled rows, a MoE routing near-tie amplified by the reference's own FFN),
+/// so `qdq` keeps qev's limits unless `SYSONE_G4_PROFILE=long` selects the profile explicitly.
+pub const G4_LONG_CONTEXT_DEFAULT: bool = true;
 
 /// The engine buckets of the long-context profile up to `max` tokens: powers of two to 32,768, then 1.5× steps
 /// (49,152, 65,536, 98,304, 131,072, 196,608, 262,144): one long request is never split, and above 32k a
@@ -41,14 +44,22 @@ pub fn long_buckets_up_to(max: usize) -> Vec<usize> {
     b
 }
 
-/// The long-context profile is selected: [`G4_LONG_CONTEXT_DEFAULT`], or `$SYSONE_G4_PROFILE` = `long` (`default`
-/// forces qev's limits).
+/// The long-context profile is selected: `$SYSONE_G4_PROFILE` = `long` (or `default`: qev's limits), else
+/// [`G4_LONG_CONTEXT_DEFAULT`] for the engine's NVFP4 numerics (`$SYSONE_G4_FP4_GEMM`, see [`long_context_with`]).
 pub fn long_context() -> Result<bool> {
-    match std::env::var("SYSONE_G4_PROFILE").as_deref() {
-        Err(_) | Ok("") => Ok(G4_LONG_CONTEXT_DEFAULT),
-        Ok("long") => Ok(true),
-        Ok("default") => Ok(false),
-        Ok(other) => bail!("SYSONE_G4_PROFILE={other:?}: expected long or default"),
+    let numerics = crate::engine::gemma4::kernels::Nvfp4Numerics::from_env()?;
+    long_context_with(std::env::var("SYSONE_G4_PROFILE").ok().as_deref(), numerics)
+}
+
+/// [`long_context`] for a `SYSONE_G4_PROFILE` value and the NVFP4 numerics: unset or empty selects the long-context
+/// profile by default only for the validated `fp4` numerics.
+pub fn long_context_with(profile: Option<&str>, numerics: crate::engine::gemma4::kernels::Nvfp4Numerics) -> Result<bool> {
+    use crate::engine::gemma4::kernels::Nvfp4Numerics;
+    match profile {
+        None | Some("") => Ok(G4_LONG_CONTEXT_DEFAULT && numerics == Nvfp4Numerics::Fp4),
+        Some("long") => Ok(true),
+        Some("default") => Ok(false),
+        Some(other) => bail!("SYSONE_G4_PROFILE={other:?}: expected long or default"),
     }
 }
 
@@ -312,10 +323,11 @@ impl Gemma4Config {
         Ok(())
     }
 
-    /// The checkpoint profile: G0 serves the NVFP4 (W4A4 on the dense MLP and the experts) checkpoint only. The
-    /// limits are qev's defaults: the checkpoint documents no token limit (its card reports only 93–624-token
-    /// branches as exercised; docs/GROUNDHOG.md "Not in v1"). With the long-context profile ([`long_context`]) they
-    /// are [`G4_LONG_BRANCH_TOKENS`] and [`G4_LONG_REQUEST_TOKENS`] (docs/G2.md).
+    /// The checkpoint profile: G0 serves the NVFP4 (W4A4 on the dense MLP and the experts) checkpoint only. With the
+    /// long-context profile ([`long_context`]: the default for the `fp4` numerics) the limits are
+    /// [`G4_LONG_BRANCH_TOKENS`] (the 131,072 tokens per question branch groundhog-1 was trained for) and
+    /// [`G4_LONG_REQUEST_TOKENS`], validated against L1's `[groundhog_long]` gates (docs/G2.md); otherwise qev's
+    /// defaults (the card itself exercises only 93–624-token branches).
     pub fn profile(&self) -> Result<CheckpointProfile> {
         self.profile_with(long_context()?)
     }
@@ -498,16 +510,24 @@ pub(crate) mod tests {
         assert_eq!(c.profile().unwrap().weights, WeightFormat::Nvfp4);
     }
 
-    /// qev's limits by default; the long-context profile (131,072 per branch, 262,144 per request) only when selected.
-    /// The default stays off until the long-context gates (L1) pass (docs/G2.md); flipping it is the evaluation's step.
+    /// The long-context profile (131,072 per branch, 262,144 per request) is the default for the default `fp4`
+    /// numerics, which pass every binding `[groundhog_long]` gate (docs/G2.md); `qdq` keeps qev's limits unless
+    /// `SYSONE_G4_PROFILE=long`; `SYSONE_G4_PROFILE=default` restores qev's limits for both.
     #[test]
-    fn long_context_profile_is_opt_in() {
+    fn long_context_profile_is_the_default_for_fp4() {
+        use crate::engine::gemma4::kernels::Nvfp4Numerics::{Fp4, Qdq};
         let c: Gemma4Config = serde_json::from_value(groundhog_json()).unwrap();
         let d = c.profile_with(false).unwrap();
         assert_eq!((d.max_branch_tokens, d.max_request_tokens), (32768, 65536));
         let l = c.profile_with(true).unwrap();
         assert_eq!((l.max_branch_tokens, l.max_request_tokens), (131_072, 262_144));
-        assert!(!G4_LONG_CONTEXT_DEFAULT, "the long-context profile is the default only after L1's gates pass");
+        assert!(G4_LONG_CONTEXT_DEFAULT, "on since the G2 evaluation against [groundhog_long]");
+        assert!(l.max_branch_tokens >= 130_769 && l.max_request_tokens >= 163_849, "the L1 long set fits");
+        assert!(long_context_with(None, Fp4).unwrap() && long_context_with(Some(""), Fp4).unwrap());
+        assert!(!long_context_with(None, Qdq).unwrap(), "qdq fails a binding [groundhog_long] gate: opt-in only");
+        assert!(long_context_with(Some("long"), Qdq).unwrap() && long_context_with(Some("long"), Fp4).unwrap());
+        assert!(!long_context_with(Some("default"), Fp4).unwrap() && !long_context_with(Some("default"), Qdq).unwrap());
+        assert!(long_context_with(Some("huge"), Fp4).is_err());
         assert_eq!(long_buckets_up_to(262_144)[7..], [32768, 49152, 65536, 98304, 131072, 196608, 262144]);
         assert_eq!(long_buckets_up_to(65536).last(), Some(&65536));
     }

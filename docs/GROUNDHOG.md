@@ -51,8 +51,9 @@ an input scale must be checked in the data; do not assume it.
 ### Not in v1
 
 - The vision tower and the image-aware sliding mask.
-- Inputs beyond the length the reference validated. The README notes 93–624-token branches; contexts longer than
-  that are untested.
+- Inputs beyond the length the reference validated. The README notes 93–624-token branches; R1/B1 validate up to 4k
+  and L1-long up to 130.8k tokens per branch (docs/L1-long.md). Since the G2 evaluation the default `fp4` numerics
+  serve 131,072 tokens per branch and 262,144 per request; `qdq` keeps qev's 32,768 / 65,536 (docs/G2.md).
 
 ## 2. Throughput targets
 
@@ -99,13 +100,16 @@ A first-principles estimate for GB10 at 16k-token batches is about 18–20k tok/
     at 16k and needs no bf16 expert cache.
 - **G2 — attention speed and long context:** done, docs/G2.md. Retuned reference attention and bit-identical norm
   fusions: 9.6k tok/s at 16k in `fp4` (+11%), 6.7k in `qdq`; every binding gate passes in both modes. Long-context
-  engine (chunked MoE, long-input checks, the 131,072 / 262,144 profile behind `G4_LONG_CONTEXT_DEFAULT = false`
-  until L1's gates pass); open problem: full-attention layers are quadratic and slow at long prefixes (285 s per
-  131k-token request).
+  engine (chunked MoE, long-input checks, the 131,072 / 262,144 profile); open problem: full-attention layers are
+  quadratic and slow at long prefixes (285 s per 131k-token request).
+  - Evaluation against `[groundhog_long]` (after the L1-long merge): `fp4` passes every binding long-context gate
+    (e2e, eval 9/15 vs the golden's 8/15, bf16-anchored hidden, bit-identical batch invariance), so the long-context
+    profile is now its default; `qdq` passes all but the layer-4/5 per-row max (one of 7,913 rows, a near-tie) and
+    keeps qev's limits unless `SYSONE_G4_PROFILE=long`. The sliding-window edge is pinned by structural tests.
 - **L1-long — long-context reference and gates** (branch `ws/l1-groundhog-long`):
   - Done: docs/L1-long.md. A 10-request set from 7.7k to 130.8k tokens per branch (LongBench-v2 and LEDGAR, labeled).
     Both references (W4A4 QDQ and bf16) run on it through R1's harness in a long-context mode, proven bit-identical
     to the stock path where both fit. The `[groundhog_long.*]` gates are derived from those runs, including a per-row
     max check on the hidden states of layers 0–5.
-  - sysone has not been run against them. Serving beyond 32,768 tokens per branch also needs sysone's limits raised.
+  - sysone was evaluated against them in the G2 evaluation step (docs/G2.md).
 - **Later:** vision.
