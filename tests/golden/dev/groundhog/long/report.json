@@ -1,5 +1,5 @@
 {
- "generated": "2026-12-03",
+ "generated": "2026-12-04",
  "factor": 1.5,
  "report": {
   "records": 10,
@@ -1973,6 +1973,12 @@
       "cand_correct": 4,
       "ref_correct": 4,
       "drop": 0.0
+     },
+     "eval_full_set": {
+      "questions": 15,
+      "cand_correct": 8,
+      "ref_correct": 8,
+      "drop": 0.0
      }
     },
     "vs_bf_golden": {
@@ -2139,6 +2145,12 @@
       "cand_correct": 3,
       "ref_correct": 4,
       "drop": 0.14285714285714285
+     },
+     "eval_full_set": {
+      "questions": 15,
+      "cand_correct": 7,
+      "ref_correct": 8,
+      "drop": 0.06666666666666667
      }
     },
     "vs_bf_golden": {
@@ -2280,6 +2292,12 @@
       "cand_correct": 3,
       "ref_correct": 4,
       "drop": 0.14285714285714285
+     },
+     "eval_full_set": {
+      "questions": 15,
+      "cand_correct": 7,
+      "ref_correct": 8,
+      "drop": 0.06666666666666667
      }
     },
     "vs_bf_golden": {
@@ -2408,8 +2426,7 @@
      "qdq.e2e.dp_p99 0.2337 > 0.1427",
      "qdq.e2e.dlogit_p99 7.554 > 4.634",
      "qdq.e2e.dlogit_max 9.503 > 5.526",
-     "qdq.e2e.top1_margin: 2 flips above 0.4758 (max golden margin 0.937)",
-     "qdq.eval.acc_drop 0.3333 > 0.2143"
+     "qdq.e2e.top1_margin: 2 flips above 0.4758 (max golden margin 0.937)"
     ],
     "bf16_failures": [
      "bf16.e2e.dp_mean 0.01391 > 0.007612",
@@ -2430,6 +2447,12 @@
       "cand_correct": 2,
       "ref_correct": 4,
       "drop": 0.3333333333333333
+     },
+     "eval_full_set": {
+      "questions": 15,
+      "cand_correct": 6,
+      "ref_correct": 8,
+      "drop": 0.13333333333333333
      }
     },
     "vs_bf_golden": {
@@ -2448,12 +2471,15 @@
   },
   "synthetic": {
    "_synthetic/gh_long_perq__corrupt0.002 vs qdq": {
-    "what": "gh_long_perq with 0.2% of the rows of every tapped block replaced by another row of the same block",
+    "what": "gh_long_perq with 0.2% of the sampled rows of every tapped block (at least one row per block) replaced by another row of the same block",
     "failures": [
      "qdq.hidden.layer0.rel_max 1.315 > 0.09302",
      "qdq.hidden.layer4.rel_max 1.815 > 0.3473",
      "qdq.hidden.layer5.rel_max 1.617 > 0.3001"
     ],
+    "rows_corrupted": 15,
+    "rows": 7913,
+    "fraction_corrupted": 0.0018956148110703904,
     "layer0": {
      "n": 7913,
      "mean": 0.007255945779364233,
@@ -2464,7 +2490,7 @@
     "max_only": true
    },
    "_synthetic/gh_long_perq__corrupt0.01 vs qdq": {
-    "what": "gh_long_perq with 1.0% of the rows of every tapped block replaced by another row of the same block",
+    "what": "gh_long_perq with 1.0% of the sampled rows of every tapped block (at least one row per block) replaced by another row of the same block",
     "failures": [
      "qdq.hidden.layer0.rel_mean 0.01489 > 0.008018",
      "qdq.hidden.layer0.rel_p99 0.06201 > 0.03759",
@@ -2474,6 +2500,9 @@
      "qdq.hidden.layer5.rel_p99 0.1831 > 0.1509",
      "qdq.hidden.layer5.rel_max 1.867 > 0.3001"
     ],
+    "rows_corrupted": 79,
+    "rows": 7913,
+    "fraction_corrupted": 0.009983571338304057,
     "layer0": {
      "n": 7913,
      "mean": 0.014894296359151474,
@@ -2484,12 +2513,15 @@
     "max_only": false
    },
    "_synthetic/gh_long_perq__corrupt0.002 vs bf16": {
-    "what": "gh_long_perq with 0.2% of the rows of every tapped block replaced by another row of the same block",
+    "what": "gh_long_perq with 0.2% of the sampled rows of every tapped block (at least one row per block) replaced by another row of the same block",
     "failures": [
      "bf16.hidden.layer0.rel_max 1.26 > 0.7318",
      "bf16.hidden.layer4.rel_max 1.786 > 0.9201",
      "bf16.hidden.layer5.rel_max 1.597 > 1.42"
     ],
+    "rows_corrupted": 15,
+    "rows": 7913,
+    "fraction_corrupted": 0.0018956148110703904,
     "layer0": {
      "n": 7913,
      "mean": 0.0515818699439226,
@@ -2500,7 +2532,7 @@
     "max_only": true
    },
    "_synthetic/gh_long_perq__corrupt0.01 vs bf16": {
-    "what": "gh_long_perq with 1.0% of the rows of every tapped block replaced by another row of the same block",
+    "what": "gh_long_perq with 1.0% of the sampled rows of every tapped block (at least one row per block) replaced by another row of the same block",
     "failures": [
      "bf16.hidden.layer0.rel_p99 0.2338 > 0.1829",
      "bf16.hidden.layer0.rel_max 1.681 > 0.7318",
@@ -2509,6 +2541,9 @@
      "bf16.hidden.layer5.rel_p99 0.5272 > 0.3109",
      "bf16.hidden.layer5.rel_max 1.851 > 1.42"
     ],
+    "rows_corrupted": 79,
+    "rows": 7913,
+    "fraction_corrupted": 0.009983571338304057,
     "layer0": {
      "n": 7913,
      "mean": 0.05889897977206637,
@@ -2517,6 +2552,332 @@
      "max": 1.6810016632080078
     },
     "max_only": false
+   }
+  },
+  "sensitivity": {
+   "scattered": {
+    "rows": 15,
+    "smallest_error_caught": {
+     "qdq": 0.1,
+     "bf16": 0.75
+    },
+    "by_error": {
+     "0.05": {
+      "rows": 15,
+      "qdq_failures": [],
+      "bf16_failures": []
+     },
+     "0.1": {
+      "rows": 15,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_max 0.1039 > 0.09302"
+      ],
+      "bf16_failures": []
+     },
+     "0.2": {
+      "rows": 15,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_max 0.2008 > 0.09302"
+      ],
+      "bf16_failures": []
+     },
+     "0.3": {
+      "rows": 15,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_max 0.3008 > 0.09302",
+       "qdq.hidden.layer5.rel_max 0.3088 > 0.3001"
+      ],
+      "bf16_failures": []
+     },
+     "0.5": {
+      "rows": 15,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_max 0.5016 > 0.09302",
+       "qdq.hidden.layer4.rel_max 0.5105 > 0.3473",
+       "qdq.hidden.layer5.rel_max 0.5074 > 0.3001"
+      ],
+      "bf16_failures": []
+     },
+     "0.75": {
+      "rows": 15,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_max 0.7523 > 0.09302",
+       "qdq.hidden.layer4.rel_max 0.7605 > 0.3473",
+       "qdq.hidden.layer5.rel_max 0.7612 > 0.3001"
+      ],
+      "bf16_failures": [
+       "bf16.hidden.layer0.rel_max 0.7588 > 0.7318"
+      ]
+     },
+     "1": {
+      "rows": 15,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_max 1.003 > 0.09302",
+       "qdq.hidden.layer4.rel_max 1.012 > 0.3473",
+       "qdq.hidden.layer5.rel_max 1.012 > 0.3001"
+      ],
+      "bf16_failures": [
+       "bf16.hidden.layer0.rel_max 1.009 > 0.7318",
+       "bf16.hidden.layer4.rel_max 1.013 > 0.9201"
+      ]
+     }
+    }
+   },
+   "region_64k": {
+    "rows": 19,
+    "smallest_error_caught": {
+     "qdq": 0.1,
+     "bf16": 0.75
+    },
+    "by_error": {
+     "0.05": {
+      "rows": 19,
+      "qdq_failures": [],
+      "bf16_failures": []
+     },
+     "0.1": {
+      "rows": 19,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_max 0.1001 > 0.09302"
+      ],
+      "bf16_failures": []
+     },
+     "0.2": {
+      "rows": 19,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_max 0.2001 > 0.09302"
+      ],
+      "bf16_failures": []
+     },
+     "0.3": {
+      "rows": 19,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_max 0.3001 > 0.09302",
+       "qdq.hidden.layer5.rel_max 0.3128 > 0.3001"
+      ],
+      "bf16_failures": []
+     },
+     "0.5": {
+      "rows": 19,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_max 0.5 > 0.09302",
+       "qdq.hidden.layer4.rel_max 0.5072 > 0.3473",
+       "qdq.hidden.layer5.rel_max 0.5139 > 0.3001"
+      ],
+      "bf16_failures": []
+     },
+     "0.75": {
+      "rows": 19,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_max 0.7501 > 0.09302",
+       "qdq.hidden.layer4.rel_max 0.7601 > 0.3473",
+       "qdq.hidden.layer5.rel_max 0.7617 > 0.3001"
+      ],
+      "bf16_failures": [
+       "bf16.hidden.layer0.rel_max 0.7897 > 0.7318"
+      ]
+     },
+     "1": {
+      "rows": 19,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_max 1 > 0.09302",
+       "qdq.hidden.layer4.rel_max 1.011 > 0.3473",
+       "qdq.hidden.layer5.rel_max 1.015 > 0.3001"
+      ],
+      "bf16_failures": [
+       "bf16.hidden.layer0.rel_max 1.035 > 0.7318",
+       "bf16.hidden.layer4.rel_max 1.019 > 0.9201"
+      ]
+     }
+    }
+   },
+   "region_suffix": {
+    "rows": 62,
+    "smallest_error_caught": {
+     "qdq": 0.1,
+     "bf16": 0.2
+    },
+    "by_error": {
+     "0.05": {
+      "rows": 62,
+      "qdq_failures": [],
+      "bf16_failures": []
+     },
+     "0.1": {
+      "rows": 62,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_max 0.1009 > 0.09302"
+      ],
+      "bf16_failures": []
+     },
+     "0.2": {
+      "rows": 62,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_max 0.201 > 0.09302"
+      ],
+      "bf16_failures": [
+       "bf16.hidden.layer0.rel_p99 0.2011 > 0.1829"
+      ]
+     },
+     "0.3": {
+      "rows": 62,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_max 0.301 > 0.09302",
+       "qdq.hidden.layer5.rel_max 0.3163 > 0.3001"
+      ],
+      "bf16_failures": [
+       "bf16.hidden.layer0.rel_p99 0.2011 > 0.1829"
+      ]
+     },
+     "0.5": {
+      "rows": 62,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_mean 0.009206 > 0.008018",
+       "qdq.hidden.layer0.rel_max 0.5019 > 0.09302",
+       "qdq.hidden.layer4.rel_max 0.5143 > 0.3473",
+       "qdq.hidden.layer5.rel_max 0.516 > 0.3001"
+      ],
+      "bf16_failures": [
+       "bf16.hidden.layer0.rel_p99 0.2011 > 0.1829"
+      ]
+     },
+     "0.75": {
+      "rows": 62,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_mean 0.01116 > 0.008018",
+       "qdq.hidden.layer0.rel_max 0.7524 > 0.09302",
+       "qdq.hidden.layer4.rel_max 0.7632 > 0.3473",
+       "qdq.hidden.layer5.rel_max 0.7683 > 0.3001"
+      ],
+      "bf16_failures": [
+       "bf16.hidden.layer0.rel_p99 0.2011 > 0.1829",
+       "bf16.hidden.layer0.rel_max 0.7597 > 0.7318"
+      ]
+     },
+     "1": {
+      "rows": 62,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_mean 0.01312 > 0.008018",
+       "qdq.hidden.layer0.rel_max 1.003 > 0.09302",
+       "qdq.hidden.layer4.rel_max 1.016 > 0.3473",
+       "qdq.hidden.layer5.rel_max 1.025 > 0.3001"
+      ],
+      "bf16_failures": [
+       "bf16.hidden.layer0.rel_p99 0.2011 > 0.1829",
+       "bf16.hidden.layer0.rel_max 1.009 > 0.7318",
+       "bf16.hidden.layer4.rel_max 1.028 > 0.9201"
+      ]
+     }
+    }
+   },
+   "region_edge": {
+    "rows": 128,
+    "smallest_error_caught": {
+     "qdq": 0.05,
+     "bf16": 0.2
+    },
+    "by_error": {
+     "0.05": {
+      "rows": 128,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_p99 0.05001 > 0.03759"
+      ],
+      "bf16_failures": []
+     },
+     "0.1": {
+      "rows": 128,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_p99 0.1 > 0.03759",
+       "qdq.hidden.layer0.rel_max 0.1001 > 0.09302"
+      ],
+      "bf16_failures": []
+     },
+     "0.2": {
+      "rows": 128,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_mean 0.00858 > 0.008018",
+       "qdq.hidden.layer0.rel_p99 0.2 > 0.03759",
+       "qdq.hidden.layer0.rel_max 0.2001 > 0.09302",
+       "qdq.hidden.layer4.rel_p99 0.2 > 0.151",
+       "qdq.hidden.layer5.rel_p99 0.2008 > 0.1509"
+      ],
+      "bf16_failures": [
+       "bf16.hidden.layer0.rel_p99 0.2056 > 0.1829"
+      ]
+     },
+     "0.3": {
+      "rows": 128,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_mean 0.0102 > 0.008018",
+       "qdq.hidden.layer0.rel_p99 0.3 > 0.03759",
+       "qdq.hidden.layer0.rel_max 0.3001 > 0.09302",
+       "qdq.hidden.layer4.rel_p99 0.3 > 0.151",
+       "qdq.hidden.layer5.rel_p99 0.3006 > 0.1509",
+       "qdq.hidden.layer5.rel_max 0.3178 > 0.3001"
+      ],
+      "bf16_failures": [
+       "bf16.hidden.layer0.rel_p99 0.3035 > 0.1829"
+      ]
+     },
+     "0.5": {
+      "rows": 128,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_mean 0.01343 > 0.008018",
+       "qdq.hidden.layer0.rel_p99 0.5 > 0.03759",
+       "qdq.hidden.layer0.rel_max 0.5001 > 0.09302",
+       "qdq.hidden.layer4.rel_p99 0.5 > 0.151",
+       "qdq.hidden.layer4.rel_max 0.5113 > 0.3473",
+       "qdq.hidden.layer5.rel_p99 0.5001 > 0.1509",
+       "qdq.hidden.layer5.rel_max 0.5143 > 0.3001"
+      ],
+      "bf16_failures": [
+       "bf16.hidden.layer0.rel_p99 0.5017 > 0.1829",
+       "bf16.hidden.layer4.rel_p99 0.502 > 0.3367",
+       "bf16.hidden.layer5.rel_p99 0.499 > 0.3109"
+      ]
+     },
+     "0.75": {
+      "rows": 128,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_mean 0.01748 > 0.008018",
+       "qdq.hidden.layer0.rel_p99 0.75 > 0.03759",
+       "qdq.hidden.layer0.rel_max 0.7501 > 0.09302",
+       "qdq.hidden.layer4.rel_p99 0.75 > 0.151",
+       "qdq.hidden.layer4.rel_max 0.7627 > 0.3473",
+       "qdq.hidden.layer5.rel_p99 0.7497 > 0.1509",
+       "qdq.hidden.layer5.rel_max 0.7655 > 0.3001",
+       "qdq.hidden.layer29.rel_p99 0.7476 > 0.7381"
+      ],
+      "bf16_failures": [
+       "bf16.hidden.layer0.rel_p99 0.7508 > 0.1829",
+       "bf16.hidden.layer0.rel_max 0.763 > 0.7318",
+       "bf16.hidden.layer4.rel_p99 0.7466 > 0.3367",
+       "bf16.hidden.layer5.rel_p99 0.7438 > 0.3109",
+       "bf16.hidden.layer29.rel_p99 0.7634 > 0.6799"
+      ]
+     },
+     "1": {
+      "rows": 128,
+      "qdq_failures": [
+       "qdq.hidden.layer0.rel_mean 0.02152 > 0.008018",
+       "qdq.hidden.layer0.rel_p99 1 > 0.03759",
+       "qdq.hidden.layer0.rel_max 1 > 0.09302",
+       "qdq.hidden.layer4.rel_p99 1 > 0.151",
+       "qdq.hidden.layer4.rel_max 1.016 > 0.3473",
+       "qdq.hidden.layer5.rel_p99 0.9992 > 0.1509",
+       "qdq.hidden.layer5.rel_max 1.02 > 0.3001",
+       "qdq.hidden.layer29.rel_p99 0.9857 > 0.7381"
+      ],
+      "bf16_failures": [
+       "bf16.hidden.layer0.rel_p99 0.9996 > 0.1829",
+       "bf16.hidden.layer0.rel_max 1.016 > 0.7318",
+       "bf16.hidden.layer4.rel_p99 0.994 > 0.3367",
+       "bf16.hidden.layer4.rel_max 1.03 > 0.9201",
+       "bf16.hidden.layer5.rel_p99 0.9887 > 0.3109",
+       "bf16.hidden.layer29.rel_p99 1.003 > 0.6799"
+      ]
+     }
+    }
    }
   }
  }

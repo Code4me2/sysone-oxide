@@ -621,13 +621,20 @@ impl GroundhogLongGates {
         GroundhogGates::TAPS.iter().position(|t| *t == tap).ok_or_else(|| anyhow::anyhow!("unknown groundhog tap {tap}"))
     }
 
-    /// Failed qdq-anchored hidden criteria of one tap's per-row errors vs `golden_qdq` (empty = pass).
+    /// The limits were measured on exactly `rows` sampled rows (every tap record of the set); a candidate measured on
+    /// other rows (for example one missing the 128k tap records) is not comparable with them, so that is a failure.
+    fn row_count_failure(tap: &str, got: usize, rows: usize) -> Vec<String> {
+        if got == rows { vec![] } else { vec![format!("{tap} rows {got} != {rows} (the rows the limits were measured on)")] }
+    }
+
+    /// Failed qdq-anchored hidden criteria of one tap's per-row errors vs `golden_qdq` (empty = pass). `rel` must hold
+    /// the errors of exactly the `qdq_hidden_rows` sampled rows.
     pub fn qdq_hidden_failures(&self, tap: &str, rel: &[f64]) -> Result<Vec<String>> {
         let i = Self::tap_index(tap)?;
         let Some(st) = Stats::of(rel) else { bail!("no rows for {tap}") };
         let mean = rel.iter().sum::<f64>() / rel.len() as f64;
         let (m, p99, max) = self.qdq_hidden[i];
-        let mut out = Vec::new();
+        let mut out = Self::row_count_failure(tap, rel.len(), self.qdq_hidden_rows);
         for (name, v, lim) in [("mean", mean, Some(m)), ("p99", st.p99, Some(p99)), ("max", st.max, max)] {
             if let Some(lim) = lim {
                 if !(v <= lim) {
@@ -638,13 +645,14 @@ impl GroundhogLongGates {
         Ok(out)
     }
 
-    /// Failed bf16-anchored hidden criteria of one tap's per-row errors vs `golden_bf16` (empty = pass).
+    /// Failed bf16-anchored hidden criteria of one tap's per-row errors vs `golden_bf16` (empty = pass). `rel` must hold
+    /// the errors of exactly the `bf16_hidden_rows` sampled rows.
     pub fn bf16_hidden_failures(&self, tap: &str, rel: &[f64]) -> Result<Vec<String>> {
         let i = Self::tap_index(tap)?;
         let Some(st) = Stats::of(rel) else { bail!("no rows for {tap}") };
         let mean = rel.iter().sum::<f64>() / rel.len() as f64;
         let (m, p50, p99, max) = self.bf16_hidden[i];
-        let mut out = Vec::new();
+        let mut out = Self::row_count_failure(tap, rel.len(), self.bf16_hidden_rows);
         for (name, v, lim) in [("mean", mean, Some(m)), ("p50", st.p50, Some(p50)), ("p99", st.p99, Some(p99)),
                                ("max", st.max, max)] {
             if let Some(lim) = lim {
@@ -1128,14 +1136,14 @@ strict = true
              w4a4_paths = \"gh_a+gh_b\"\nmax_branch_tokens = 131072\nrecords = 10\n\
              [groundhog_long.qdq.e2e]\ndp_p99 = 0.1\ndp_max = 0.3\ndlogit_p99 = 1.0\ndlogit_max = 2.0\ntop1_margin = 0.2\n\
              [groundhog_long.qdq.batch_invariance]\ndp_max = 0.2\ndlogit_max = 1.5\n\
-             [groundhog_long.qdq.eval]\nacc_drop = 0.1\n[groundhog_long.qdq.hidden]\nrows = 2000\n",
+             [groundhog_long.qdq.eval]\nacc_drop = 0.1\n[groundhog_long.qdq.hidden]\nrows = 1000\n",
         );
         let max_line = |tap: &str, v: f64| if GroundhogLongGates::MAX_TAPS.contains(&tap) { format!("rel_max = {v}\n") } else { String::new() };
         for tap in GroundhogGates::TAPS {
             text += &format!("[groundhog_long.qdq.hidden.{tap}]\nrel_mean = 0.01\nrel_p99 = 0.1\n{}", max_line(tap, 0.3));
         }
         text += "[groundhog_long.bf16.e2e]\ndp_mean = 0.01\ndp_p99 = 0.1\ndp_max = 0.3\ndlogit_p99 = 1.0\ndlogit_max = 2.0\n\
-                 top1_disagree = 0.05\ntop1_margin = 0.2\n[groundhog_long.bf16.hidden]\nrows = 2000\n";
+                 top1_disagree = 0.05\ntop1_margin = 0.2\n[groundhog_long.bf16.hidden]\nrows = 1000\n";
         for tap in GroundhogGates::TAPS {
             text += &format!("[groundhog_long.bf16.hidden.{tap}]\nrel_mean = 0.05\nrel_p50 = 0.04\nrel_p99 = 0.2\n{}",
                              max_line(tap, 0.4));
@@ -1155,7 +1163,10 @@ strict = true
         rows_b[999] = 0.9;
         assert_eq!(g.bf16_hidden_failures("layer5", &rows_b).unwrap().len(), 1);
         assert!(g.bf16_hidden_failures("norm", &rows_b).unwrap().is_empty());
-        assert_eq!(g.bf16_hidden_failures("norm", &[f64::NAN; 10]).unwrap().len(), 3, "NaN must fail");
+        assert_eq!(g.bf16_hidden_failures("norm", &[f64::NAN; 1000]).unwrap().len(), 3, "NaN must fail");
+        // fewer (easier) rows than the limits were measured on: a failure even when every statistic passes
+        assert_eq!(g.qdq_hidden_failures("layer15", &rows[..900]).unwrap().len(), 1, "row count is checked");
+        assert_eq!(g.bf16_hidden_failures("norm", &rows_b[..999]).unwrap().len(), 1, "row count is checked");
         assert!(g.qdq_hidden_failures("layer31", &rows).is_err());
         assert!(g.eval_failures(9, 10, 10).is_empty());
         assert_eq!(g.eval_failures(8, 10, 10).len(), 1);

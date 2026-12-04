@@ -15,6 +15,11 @@ qev's own `decide()` (debug diagnostics = the slot logits of every branch):
            bit for bit.
 `--timing-only` runs `chunked` alone (for lengths where the stock path does not fit), recording seconds and peak
 GPU memory.
+
+The proof files (<sysone-ref>/golden/dev/groundhog/long/proof/*.json) are recorded with their sha256 under
+`long/proof` in tests/golden/dev/groundhog/manifest.json, as the runs and taps are: after every run, or alone with
+
+    venv-groundhog/bin/python -I reference/groundhog/longctx_proof.py --record-manifest
 """
 from __future__ import annotations
 
@@ -31,6 +36,17 @@ import ghref  # noqa: E402
 import longctx  # noqa: E402
 
 PATHS = ("batched", "sequential", "per_question", "per_question_batched")
+PROOF_DIR = ghref.GOLDEN_BIN / "long" / "proof"
+MANIFEST = ghref.GOLDEN / "manifest.json"
+
+
+def record_manifest() -> None:
+    """sha256 of every proof file under `long/proof` in manifest.json (paths relative to the golden data root)."""
+    man = json.loads(MANIFEST.read_text()) if MANIFEST.exists() else {}
+    man["long/proof"] = {str(p.relative_to(ghref.GOLDEN_BIN)): {"bytes": p.stat().st_size, "sha256": ghref.sha256_file(p)}
+                         for p in sorted(PROOF_DIR.glob("*.json"))}
+    MANIFEST.write_text(json.dumps(dict(sorted(man.items())), indent=1) + "\n")
+    print(f"recorded {len(man['long/proof'])} proof files in {MANIFEST}")
 
 
 def load_long(ids):
@@ -71,15 +87,21 @@ def run_once(engine, rec):
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--weights", default="bf16", choices=sorted(ghref.WEIGHTS))
-    ap.add_argument("--ids", required=True)
+    ap.add_argument("--ids")
     ap.add_argument("--paths", default=",".join(PATHS))
     ap.add_argument("--chunk", type=int, default=longctx.DEFAULT_CHUNK)
     ap.add_argument("--moe-block", type=int, default=longctx.DEFAULT_MOE_BLOCK)
     ap.add_argument("--timing-only", action="store_true")
-    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--out", type=Path)
+    ap.add_argument("--record-manifest", action="store_true", help="only record the proof files' sha256 in manifest.json")
     ap.add_argument("--model-dir", type=Path, default=None, help="plumbing test only: another (tiny) checkpoint")
     ap.add_argument("--device", default="cuda:0")
     args = ap.parse_args()
+    if args.record_manifest:
+        record_manifest()
+        return
+    if not args.ids or not args.out:
+        ap.error("--ids and --out are required")
     import torch
 
     import build_long_set as bl
@@ -136,6 +158,8 @@ def main() -> None:
             args.out.write_text(json.dumps(out, indent=1) + "\n")
             print(json.dumps({k: v for k, v in row.items() if k != "logits"}), flush=True)
     print(f"done in {time.time() - t0:.0f}s")
+    if args.out.resolve().parent == PROOF_DIR.resolve():
+        record_manifest()
 
 
 if __name__ == "__main__":
