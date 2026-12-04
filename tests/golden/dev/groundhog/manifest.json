@@ -816,5 +816,39 @@
    "bytes": 57661632,
    "sha256": "33fb73f52272f4d12c41bc9cb701f5335031c9dc58f635020238d44fc7cd0e8e"
   }
+ },
+ "long/proof": {
+  "long/proof/attn_only_bf16.json": {
+   "bytes": 64491,
+   "sha256": "4a1c519f9ce17f659c097cf246255f66543bada0a6610af024dc0c74506b68f9"
+  },
+  "long/proof/attn_only_bf16_64k.json": {
+   "bytes": 6059,
+   "sha256": "029988e5ac40ffc9eec74d513395e7af2e2bc320a42d82a31ff7c53d342755f0"
+  },
+  "long/proof/bf16.json": {
+   "bytes": 37683,
+   "sha256": "2f656cd0d1c0eff3832b0c84389f2cbd7ec32a78a374a9c795a35baf3ae7b919"
+  },
+  "long/proof/bf16_128k_timing.json": {
+   "bytes": 16911,
+   "sha256": "525c7d1b3cf0c8295ca442cd96e9edebb43ba9382666b8ef16499724593d25ec"
+  },
+  "long/proof/bf16_64k.json": {
+   "bytes": 6417,
+   "sha256": "f297cff5b987753034551d4fc393f393900d247c673500b00d7db5924991dc6b"
+  },
+  "long/proof/bf16_moeblock4096.json": {
+   "bytes": 18532,
+   "sha256": "9e35511b954c7074b3b594b8408d0276827446087101038ed140aabf998f92af"
+  },
+  "long/proof/qdq.json": {
+   "bytes": 31976,
+   "sha256": "5002123b9f9620cf7a0a92efc8956cc7109686608eb93f7e7283b760e79b0823"
+  },
+  "long/proof/qdq_64k.json": {
+   "bytes": 4448,
+   "sha256": "5a40624574551f951447b6934ab5850e97d32686731bd14b988f1638dffdaa7a"
+  }
  }
 }

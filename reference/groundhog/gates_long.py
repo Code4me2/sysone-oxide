@@ -2,7 +2,9 @@
 
     venv-groundhog/bin/python -I reference/groundhog/gates_long.py                     # report; writes nothing,
                                                                                        # checks the committed ones
-    venv-groundhog/bin/python -I reference/groundhog/gates_long.py --write-tolerances  # report + the block
+    venv-groundhog/bin/python -I reference/groundhog/gates_long.py --write-report      # rewrites report.json only,
+                                                         # and only if the recomputed block equals the committed one
+    venv-groundhog/bin/python -I reference/groundhog/gates_long.py --write-tolerances  # report + the block (once)
 
 INTEGRITY: derived only from L1's long-context reference runs (tests/golden/dev/groundhog/long/runs/{gh,bf}_long_*
 and their tap files): the W4A4 QDQ reference (R1's, gh_long_*) and the bf16 reference (B1's, bf_long_*), both
@@ -164,18 +166,25 @@ def eval_compare(cand: dict, ref: dict, st: dict) -> dict:
             "drop": (sum(b[k]["correct"] for k in keys) - sum(a[k]["correct"] for k in keys)) / max(len(keys), 1)}
 
 
-def tap_rel(cand: str, ref: str, ids) -> dict:
-    """Per tap, per-row relative errors of cand's taps vs ref's (sampled rows, same positions)."""
+def tap_rel(cand, ref: str, ids) -> dict:
+    """Per tap, per-row relative errors of cand's taps vs ref's (sampled rows, same positions). `cand` is a run name
+    (its tap files) or an in-memory pseudo-run {record id: tensors} (the synthetic candidates; nothing is written)."""
     import torch
     from safetensors.torch import load_file
 
     out = {t: [] for t in ghref.TAPS}
-    rows = 0
     for i in ids:
-        pc, pr = TAPS_BIN / cand / f"{i}.safetensors", TAPS_BIN / ref / f"{i}.safetensors"
-        if not pc.exists():
-            continue
-        c, r = load_file(str(pc)), load_file(str(pr))
+        pr = TAPS_BIN / ref / f"{i}.safetensors"
+        if isinstance(cand, dict):
+            if i not in cand:
+                continue
+            c = cand[i]
+        else:
+            pc = TAPS_BIN / cand / f"{i}.safetensors"
+            if not pc.exists():
+                continue
+            c = load_file(str(pc))
+        r = load_file(str(pr))
         for k in r:
             if k.startswith(("rows/", "ids/")):
                 assert torch.equal(c[k], r[k]), (cand, i, k)
@@ -352,17 +361,16 @@ def check_bf16(th, e2e=None, hidden=None) -> list[str]:
     return f
 
 
-def corrupted_taps(src: str, frac: float, scale: float, ids, seed: int = 0) -> str:
-    """A synthetic candidate from reference data: `src`'s taps with a fraction of the rows of layer0, layer4 and
-    layer5 (and the rows after them in deeper taps) replaced by another row of the same block, scaled; written as
-    taps of a pseudo-run under the scratch name `src`+'_corrupt'. Returns the name."""
+def corrupted_taps(src: str, frac: float, scale: float, ids, seed: int = 0) -> tuple[dict, int, int]:
+    """A synthetic candidate from reference data: `src`'s taps with a fraction of the sampled rows of every tapped
+    block (at least one row per block) replaced, in every tap, by another row of the same block, scaled. In memory
+    only (nothing is written). Returns ({record id: tensors}, rows corrupted, rows)."""
     import random
 
-    import torch
-    from safetensors.torch import load_file, save_file
+    from safetensors.torch import load_file
 
-    name = f"_synthetic/{src}__corrupt{frac:g}"  # not a run: kept apart from the reference taps
     rng = random.Random(seed)
+    taps, bad, total = {}, 0, 0
     for i in ids:
         p = TAPS_BIN / src / f"{i}.safetensors"
         if not p.exists():
@@ -373,14 +381,44 @@ def corrupted_taps(src: str, frac: float, scale: float, ids, seed: int = 0) -> s
             k = max(1, round(frac * n))
             rows = rng.sample(range(n), k)
             other = [(r + 1 + rng.randrange(n - 1)) % n for r in rows] if n > 1 else rows
+            bad, total = bad + k, total + n
             for tap in ghref.TAPS:
                 h = t[f"{tap}/{blk}"].clone()
                 h[rows] = (h[other].float() * scale).to(h.dtype)
                 t[f"{tap}/{blk}"] = h
-        out = TAPS_BIN / name / f"{i}.safetensors"
-        out.parent.mkdir(parents=True, exist_ok=True)
-        save_file(t, str(out))
-    return name
+        taps[i] = t
+    return taps, bad, total
+
+
+def perturbed_taps(src: str, pick, rel_err: float, ids, seed: int = 0) -> tuple[dict, int]:
+    """A synthetic candidate from reference data: `src`'s taps with the sampled rows chosen by
+    `pick(record id, block, block-relative positions) -> row indices` moved, in every tap, by `rel_err` x the row's
+    norm in a random direction (a localized defect of known size: the row's error vs `src` is rel_err). In memory
+    only. Returns ({record id: tensors}, rows perturbed)."""
+    import torch
+    from safetensors.torch import load_file
+
+    g = torch.Generator().manual_seed(seed)
+    taps, bad = {}, 0
+    for i in ids:
+        p = TAPS_BIN / src / f"{i}.safetensors"
+        if not p.exists():
+            continue
+        t = load_file(str(p))
+        for blk in sorted({k.split("/")[1] for k in t if k.startswith("layer0/")}):
+            rows = pick(i, blk, t[f"rows/{blk}"].tolist())
+            if not rows:
+                continue
+            bad += len(rows)
+            for tap in ghref.TAPS:
+                h = t[f"{tap}/{blk}"].clone()
+                x = h[rows].float()
+                u = torch.randn(x.shape, generator=g)
+                u = u / u.norm(dim=-1, keepdim=True)
+                h[rows] = (x + rel_err * x.norm(dim=-1, keepdim=True) * u).to(h.dtype)
+                t[f"{tap}/{blk}"] = h
+        taps[i] = t
+    return taps, bad
 
 
 def validation(rep: dict, th: dict) -> dict:
@@ -414,6 +452,9 @@ def validation(rep: dict, th: dict) -> dict:
             cov = [i for i in cov if cut.get(i)]
         eq, eb = compare(d, runs[GOLD_Q], cov, check_ids=not trunc), compare(d, runs[GOLD_B], cov, check_ids=not trunc)
         ev = eval_compare(d, {**runs[GOLD_Q], "by": {i: runs[GOLD_Q]["by"][i] for i in cov}}, st)
+        # the eval gate applies to the whole labeled set: a candidate with this defect, equal to the golden on the
+        # records the defect does not touch (their answers are the golden's)
+        ev_full = eval_compare({**d, "by": {**runs[GOLD_Q]["by"], **{i: d["by"][i] for i in cov}}}, runs[GOLD_Q], st)
         hq = hb = None
         tid = [i for i in tap_ids if i in cov]
         if not trunc and tid and (TAPS_BIN / name).exists():
@@ -427,24 +468,81 @@ def validation(rep: dict, th: dict) -> dict:
                     ref_same[x] = check_qdq(th, e2e=c)
         out["diagnostics"][name] = {
             "what": what, "records": cov,
-            "qdq_failures": check_qdq(th, e2e=eq, ev=ev, hidden=hq), "bf16_failures": check_bf16(th, e2e=eb, hidden=hb),
+            "qdq_failures": check_qdq(th, e2e=eq, ev=ev_full, hidden=hq),
+            "bf16_failures": check_bf16(th, e2e=eb, hidden=hb),
             "vs_gh_golden": {"dp_p99": eq["dp"]["p99"], "dp_max": eq["dp"]["max"], "flips": eq["top1_flips"],
-                             "max_flip_margin": eq["top1_flip_max_ref_margin"], "eval": ev},
+                             "max_flip_margin": eq["top1_flip_max_ref_margin"], "eval": ev, "eval_full_set": ev_full},
             "vs_bf_golden": {"dp_mean": eb["dp"]["mean"], "dp_p99": eb["dp"]["p99"], "top1_disagree": eb["top1_disagree"]},
             "hidden_vs_gh": hq, "hidden_vs_bf": hb,
             "reference_paths_on_same_records_qdq_e2e_failures": ref_same}
     # synthetic: corrupted rows built from reference data (a valid realization with a few rows replaced)
+    # (an unrelated row is a gross error, >= 1.26 at layer0: easy for the max gates; the sensitivity below is the
+    # finer measure)
     for src, anchor in (("gh_long_perq", "qdq"), ("gh_long_perq", "bf16")):
         for frac in (0.002, 0.01):
-            name = corrupted_taps(src, frac, 1.0, tap_ids)
+            name = f"_synthetic/{src}__corrupt{frac:g}"
+            taps, bad, total = corrupted_taps(src, frac, 1.0, tap_ids)
             gold = GOLD_Q if anchor == "qdq" else GOLD_B
-            h = hidden_stats(tap_rel(name, gold, tap_ids))
+            h = hidden_stats(tap_rel(taps, gold, tap_ids))
             fails = check_qdq(th, hidden=h) if anchor == "qdq" else check_bf16(th, hidden=h)
             out["synthetic"][f"{name} vs {anchor}"] = {
-                "what": f"{src} with {frac:.1%} of the rows of every tapped block replaced by another row of the "
-                        f"same block", "failures": fails,
+                "what": f"{src} with {frac:.1%} of the sampled rows of every tapped block (at least one row per block) "
+                        f"replaced by another row of the same block", "failures": fails,
+                "rows_corrupted": bad, "rows": total, "fraction_corrupted": bad / total,
                 "layer0": h["layer0"], "max_only": all(x.split()[0].endswith("rel_max") for x in fails) and bool(fails)}
+    out["sensitivity"] = sensitivity(th, tap_ids)
     # synthetic: scaled error (bf16 + k (W4A4 - bf16)) is not built here (no reconstruction of logits): see B1
+    return out
+
+
+SENS_ERRORS = (0.05, 0.1, 0.2, 0.3, 0.5, 0.75, 1.0)
+REGION = 4096  # positions of one localized region
+
+
+def sensitivity(th: dict, tap_ids) -> dict:
+    """What the hidden gates catch, by defect size and place: gh_long_perq (a W4A4 realization that passes every
+    gate) with chosen sampled rows moved by a relative error e in every tap (perturbed_taps), checked against both
+    anchors. Families:
+      scattered     one sampled row per tapped block (the smallest scattered defect);
+      region_64k    the sampled rows at positions 65,536..69,631 of the two 128k prefixes (beyond 65,536; ~8 rows each);
+      region_suffix the sampled rows at block positions 16,384..20,479 of mix-128k's 33k suffix blocks (absolute
+                    positions ~114k-118k, a suffix block beyond 32k);
+      region_edge   the sampled rows at positions 32,736..32,799 of every prefix that long (the old 32,768 cap).
+    Per family and e: the failing gates of each anchor; and the smallest e any gate catches."""
+    import random
+
+    rng = random.Random(1)
+    first = {}
+
+    def scattered(i, blk, pos):
+        key = (i, blk)
+        if key not in first:
+            first[key] = rng.randrange(len(pos))
+        return [first[key]]
+
+    def window(lo, hi, recs=None, blocks=None):
+        def pick(i, blk, pos):
+            if (recs and i not in recs) or (blocks and not blk.startswith(blocks)):
+                return []
+            return [k for k, p in enumerate(pos) if lo <= p < hi]
+        return pick
+
+    fams = {"scattered": scattered,
+            "region_64k": window(65536, 65536 + REGION, recs=("ledgar-128k", "mix-128k"), blocks="prefix"),
+            "region_suffix": window(16384, 16384 + REGION, recs=("mix-128k",), blocks="suffix"),
+            "region_edge": window(32736, 32800, blocks="prefix")}
+    out = {}
+    for fam, pick in fams.items():
+        res, caught = {}, {"qdq": None, "bf16": None}
+        for e in SENS_ERRORS:
+            taps, bad = perturbed_taps("gh_long_perq", pick, e, tap_ids, seed=int(e * 1000))
+            fq = check_qdq(th, hidden=hidden_stats(tap_rel(taps, GOLD_Q, tap_ids)))
+            fb = check_bf16(th, hidden=hidden_stats(tap_rel(taps, GOLD_B, tap_ids)))
+            res[f"{e:g}"] = {"rows": bad, "qdq_failures": fq, "bf16_failures": fb}
+            for a, f in (("qdq", fq), ("bf16", fb)):
+                if f and caught[a] is None:
+                    caught[a] = e
+        out[fam] = {"rows": res[f"{SENS_ERRORS[0]:g}"]["rows"], "smallest_error_caught": caught, "by_error": res}
     return out
 
 
@@ -547,6 +645,9 @@ def main() -> None:
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--write-tolerances", action="store_true")
+    ap.add_argument("--write-report", action="store_true",
+                    help="rewrite report.json (validation added later: it never feeds a limit); refused unless the "
+                         "recomputed [groundhog_long] block equals the committed one byte for byte")
     args = ap.parse_args()
     text = TOLERANCES.read_text()
     assert tolerances_factor(text) == FACTOR, "tolerances.toml factor changed"
@@ -559,6 +660,13 @@ def main() -> None:
     block = render_block(rep, th)
     print(block)
     print(json.dumps(val, indent=1)[:20000])
+    if args.write_report:
+        b, e = text.index(BEGIN), text.index(END) + len(END) + 1
+        if text[b:e] != block:
+            raise SystemExit("the recomputed [groundhog_long] block differs from the committed one; not writing")
+        REPORT.write_text(json.dumps(full, indent=1) + "\n")
+        print(f"[groundhog_long] block reproduced; wrote {REPORT}")
+        return
     if not args.write_tolerances:
         def strip(d):
             return {k: v for k, v in d.items() if k != "generated"}
